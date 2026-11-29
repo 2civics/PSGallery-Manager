@@ -88,6 +88,12 @@ To launch without prompting for Administrator elevation via UAC:
 
 ## Release History
 
+### What's New in v3.0.2
+
+- Fixed **Check Gallery Updates** displaying `System.Object[]` across columns due to nested array argument wrapping.
+- Fixed **Check Gallery Updates** falsely reporting `1.0.0` scripts and modules as `Not on Gallery` by parsing raw XML across `FindPackagesById`, `items/psscript`, `Packages`, and `Search` endpoints with proper `[version]` comparison (including `Newer Local` detection).
+- Fixed live download counts failing to update in the background when browsing **Discover Gallery**.
+
 ## What's New in v3.0.0
 
 ### Added

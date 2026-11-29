@@ -1,6 +1,6 @@
 <#PSScriptInfo
 
-.VERSION 3.0.0
+.VERSION 3.0.2
 
 .GUID 8f4e2b91-6c3a-4d7e-9b12-5a8f0c3d7e91
 
@@ -17,24 +17,10 @@
 .PROJECTURI https://www.powershellgallery.com/packages/PSGallery-Manager/
 
 .RELEASENOTES
-v3.0.0:
-Complete ground-up UI and architecture overhaul from WinForms to WPF with Windows 11 Fluent Design. Existing config.json settings and DPAPI-encrypted API keys migrate automatically.
-
-Highlights:
-- WPF & Windows 11 Fluent Design UI: Rebuilt the entire interface in WPF XAML using an INotifyPropertyChanged ThemeManager, Segoe Fluent Icons, segmented PillRadio navigation, rounded cards, slim scrollbars, and GridSplitter split panes.
-- Live Adaptive Theme Sync: Auto, Dark, and Light modes now synchronize live with Windows system theme changes (UserPreferenceChanged) and apply DWM dark title bars and rounded window corners.
-- Native High-DPI & Resolution Independence: Vector-based WPF rendering with WorkArea clamping eliminates GDI scaling blur and clipping across mixed-DPI monitors and resolutions in both PowerShell 5.1 and 7.x.
-- Built-In Visual Icon Grid Picker: Added a visual icon browser for .dll, .exe, and .ico files (with presets for imageres.dll, shell32.dll, ddores.dll, and pifmgr.dll) directly inside the Desktop Shortcut Creator.
-- Sorting-Safe DataGrids & Modern Folder Picker: Bound DataGrids directly to row objects via SelectedItem so column sorting never breaks selection, and added native OpenFolderDialog support in PowerShell 7.4+ with automatic fallback on 5.1.
-- PowerShell 7.x Add-Type Compatibility Fix: Removed System.Drawing dependencies from inline C# compilation by passing explicit WPF assembly references and converting HICON handles natively via Imaging.CreateBitmapSourceFromHIcon.
-
-v2.5.2:
-- Fixed versioning info in toolbar. Updated to v.2.5.1 but forgot to change it in the toolbar. Had to bump to v2.5.2 to release fix.
-
-v2.5.1:
-- Fixed PowerShell 7.x High-DPI & Multi-Resolution Layout.
-- Fixed Cross-Edition Uninstall & Update Errors.
-- Fixed AllUsers Elevation Prompt & Grid Sorting Selection.
+What's New in v3.0.2:
+- Fixed "Check Gallery Updates" displaying "System.Object[]" across columns due to nested array argument wrapping.
+- Fixed "Check Gallery Updates" falsely reporting 1.0.0 scripts and modules as "Not on Gallery" by parsing raw XML across FindPackagesById, items/psscript, Packages, and Search endpoints with proper [version] comparison (including "Newer Local" detection).
+- Fixed background download-count hydration in Discover Gallery failing on nested package ID array arguments.
 
 #>
 
@@ -56,6 +42,12 @@ v2.5.1:
 
 
 
+
+
+
+
+
+
 .PARAMETER NoElevate
     Prevents the application from requesting Administrator elevation via UAC on startup.
 #>
@@ -68,7 +60,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$script:AppVersion = '3.0.0'
+$script:AppVersion = '3.0.2'
 
 # ==============================================================================
 # 1. SAFE PROPERTY ACCESSOR, CONFIG & STARTUP ELEVATION / STA ENFORCEMENT
@@ -3316,7 +3308,7 @@ function Invoke-GallerySearch {
                 }
                 return @($out)
             }
-            Invoke-AsyncTask -Work $hydrateWork -ArgumentList @(, $idBatch, $state.ParserCode) -State @{ Gen = $state.Gen } -OnComplete {
+            Invoke-AsyncTask -Work $hydrateWork -ArgumentList @($idBatch, $state.ParserCode) -State @{ Gen = $state.Gen } -OnComplete {
                 param($hRes, $hErr, $hState)
                 if ($hErr -or $null -eq $hRes -or ($hState.Gen -ne $script:SearchGeneration)) { return }
                 $byId = @{}
@@ -3751,30 +3743,171 @@ $btnCheckUpdates.Add_Click({
     if ($script:CurrentLocalResults.Count -eq 0) { return }
     Set-Status -Message 'Checking PowerShell Gallery for updates...' -Level 'Info'
     $btnCheckUpdates.IsEnabled = $false
-    $parserCode = $script:ODataParserBlock.ToString()
     $snapshot = @($script:CurrentLocalResults)
+
     $work = {
-        param($localItems, $parserScript)
-        . ([scriptblock]::Create($parserScript))
+        param($localItems, $unused)
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $headers = @{ 'Cache-Control' = 'no-cache'; 'Pragma' = 'no-cache' }
+
+        function Get-GalleryXmlField {
+            param([System.Xml.XmlElement]$Root, [string]$LocalName)
+            if ($null -eq $Root) { return '' }
+            $nodes = $Root.GetElementsByTagName($LocalName, '*')
+            if ($nodes.Count -gt 0) {
+                $n = $nodes[0]
+                if ($n.GetAttribute('null', 'http://schemas.microsoft.com/ado/2007/08/dataservices/metadata') -eq 'true') {
+                    return ''
+                }
+                return [string]$n.InnerText
+            }
+            return ''
+        }
+
+        function Get-GalleryEntriesFromUrl {
+            param([string]$Uri)
+            $resp = Invoke-WebRequest -Uri $Uri -Method Get -Headers $headers -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop
+            $rawText = if ($resp.Content -is [byte[]]) {
+                [System.Text.Encoding]::UTF8.GetString($resp.Content)
+            }
+            else {
+                [string]$resp.Content
+            }
+            $rawText = $rawText.Trim().TrimStart([char]0xFEFF)
+            if ([string]::IsNullOrWhiteSpace($rawText)) { return @() }
+
+            $xml = New-Object System.Xml.XmlDocument
+            $xml.LoadXml($rawText)
+            $nodes = $xml.GetElementsByTagName('entry', '*')
+            $list = New-Object System.Collections.Generic.List[object]
+            foreach ($n in $nodes) { [void]$list.Add($n) }
+            return $list.ToArray()
+        }
+
         foreach ($item in $localItems) {
-            $safeId = $item.Name.ToLowerInvariant().Replace("'", "''")
-            $uri = "https://www.powershellgallery.com/api/v2/Packages()?`$filter=$([uri]::EscapeDataString("IsLatestVersion eq true and tolower(Id) eq '$safeId'"))&`$top=1"
-            $latest = ''; $status = 'Up to Date'
+            if ($null -eq $item -or [string]::IsNullOrWhiteSpace($item.Name)) { continue }
+            $pkgName   = $item.Name.Trim()
+            $escapedId = $pkgName.Replace("'", "''")
+            $escUriId  = [uri]::EscapeDataString($escapedId)
+            $latest    = ''
+            $status    = 'Not on Gallery'
+
             try {
-                $found = @(ConvertFrom-GalleryFeed -RawResponse (Invoke-RestMethod -Uri $uri -Method Get -TimeoutSec 15 -ErrorAction Stop) | Where-Object { $null -ne $_ })
-                if ($found.Count -gt 0) { $latest = $found[0].Version; if ($latest -ne $item.InstalledVersion) { $status = 'Update Available' } }
-                else { $status = 'Not on Gallery' }
-            } catch { $status = 'Check Failed' }
+                $candidateUris = New-Object System.Collections.Generic.List[string]
+                $candidateUris.Add("https://www.powershellgallery.com/api/v2/FindPackagesById()?id='$escUriId'&semVerLevel=2.0.0")
+                if ($item.Type -eq 'Script') {
+                    $candidateUris.Add("https://www.powershellgallery.com/api/v2/items/psscript/FindPackagesById()?id='$escUriId'&semVerLevel=2.0.0")
+                }
+                $candidateUris.Add("https://www.powershellgallery.com/api/v2/Packages()?`$filter=$([uri]::EscapeDataString("Id eq '$escapedId'"))&semVerLevel=2.0.0")
+                $candidateUris.Add("https://www.powershellgallery.com/api/v2/Search()?`$filter=IsLatestVersion&searchTerm=$([uri]::EscapeDataString("'$escapedId'"))&targetFramework=''&includePrerelease=true&`$top=25&semVerLevel=2.0.0")
+
+                $entries = @()
+                foreach ($u in $candidateUris) {
+                    try {
+                        $rawEntries = @(Get-GalleryEntriesFromUrl -Uri $u)
+                        $matched = New-Object System.Collections.Generic.List[object]
+                        foreach ($e in $rawEntries) {
+                            if ($null -eq $e) { continue }
+                            $propsNodes = $e.GetElementsByTagName('properties', '*')
+                            $pRoot = if ($propsNodes.Count -gt 0) { $propsNodes[0] } else { $e }
+                            $eId = Get-GalleryXmlField -Root $pRoot -LocalName 'Id'
+                            if ([string]::IsNullOrWhiteSpace($eId) -or ($eId -ieq $pkgName)) {
+                                [void]$matched.Add($e)
+                            }
+                        }
+                        if ($matched.Count -gt 0) {
+                            $entries = $matched.ToArray()
+                            break
+                        }
+                    }
+                    catch { }
+                }
+
+                $latestEntry = $null
+                $absLatest   = $null
+                $bestVer     = $null
+                $bestEntry   = $null
+                $anyEntry    = $null
+
+                foreach ($entry in $entries) {
+                    if ($null -eq $entry) { continue }
+                    $propsNodes = $entry.GetElementsByTagName('properties', '*')
+                    $pRoot = if ($propsNodes.Count -gt 0) { $propsNodes[0] } else { $entry }
+
+                    $verStr = Get-GalleryXmlField -Root $pRoot -LocalName 'NormalizedVersion'
+                    if ([string]::IsNullOrWhiteSpace($verStr)) {
+                        $verStr = Get-GalleryXmlField -Root $pRoot -LocalName 'Version'
+                    }
+                    if ([string]::IsNullOrWhiteSpace($verStr)) { continue }
+                    if ($null -eq $anyEntry) { $anyEntry = $verStr }
+
+                    if ((Get-GalleryXmlField -Root $pRoot -LocalName 'IsLatestVersion') -ieq 'true') {
+                        $latestEntry = $verStr
+                        break
+                    }
+                    if ((Get-GalleryXmlField -Root $pRoot -LocalName 'IsAbsoluteLatestVersion') -ieq 'true') {
+                        $absLatest = $verStr
+                    }
+
+                    $parsedV = $null
+                    if ([version]::TryParse($verStr, [ref]$parsedV)) {
+                        if ($null -eq $bestVer -or $parsedV -gt $bestVer) {
+                            $bestVer   = $parsedV
+                            $bestEntry = $verStr
+                        }
+                    }
+                }
+
+                $latest = if (-not [string]::IsNullOrWhiteSpace($latestEntry)) { $latestEntry }
+                elseif (-not [string]::IsNullOrWhiteSpace($bestEntry)) { $bestEntry }
+                elseif (-not [string]::IsNullOrWhiteSpace($absLatest)) { $absLatest }
+                else { [string]$anyEntry }
+
+                if (-not [string]::IsNullOrWhiteSpace($latest)) {
+                    $lv = $null; $iv = $null
+                    if ([version]::TryParse($latest, [ref]$lv) -and [version]::TryParse([string]$item.InstalledVersion, [ref]$iv)) {
+                        if ($lv -gt $iv) { $status = 'Update Available' }
+                        elseif ($iv -gt $lv) { $status = 'Newer Local' }
+                        else { $status = 'Up to Date' }
+                    }
+                    elseif ($latest -ne [string]$item.InstalledVersion) {
+                        $status = 'Update Available'
+                    }
+                    else {
+                        $status = 'Up to Date'
+                    }
+                }
+            }
+            catch {
+                $status = 'Check Failed'
+            }
+
             $ed = if ($item.PSObject.Properties.Name -contains 'Edition') { $item.Edition } else { '' }
-            [PSCustomObject]@{ Name = $item.Name; Type = $item.Type; Edition = $ed; InstalledVersion = $item.InstalledVersion; LatestVersion = $latest; Status = $status; Scope = $item.Scope; Location = $item.Location }
+            [PSCustomObject]@{
+                Name             = $item.Name
+                Type             = $item.Type
+                Edition          = $ed
+                InstalledVersion = $item.InstalledVersion
+                LatestVersion    = $latest
+                Status           = $status
+                Scope            = $item.Scope
+                Location         = $item.Location
+            }
         }
     }
-    Invoke-AsyncTask -Work $work -ArgumentList @(, $snapshot, $parserCode) -OnComplete {
+
+    Invoke-AsyncTask -Work $work -ArgumentList @($snapshot, $null) -OnComplete {
         param($res, $err, $state)
         $btnCheckUpdates.IsEnabled = $true
+        if ($err) {
+            Set-Status -Message "Update check failed: $err" -Level 'Error'
+            return
+        }
         $items = @($res | Where-Object { $null -ne $_ })
-        $script:CurrentLocalResults = $items; $dgvLocal.ItemsSource = $items
+        if ($items.Count -gt 0) {
+            $script:CurrentLocalResults = $items
+            $dgvLocal.ItemsSource = $items
+        }
         Set-Status -Message "Update check complete: $(@($items | Where-Object { $_.Status -eq 'Update Available' }).Count) update(s) available." -Level 'Success'
     }
 })

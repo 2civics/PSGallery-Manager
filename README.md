@@ -10,7 +10,7 @@ A standalone Windows desktop GUI for browsing, installing, updating, translating
 View the official package listing on **[PowerShell Gallery](https://www.powershellgallery.com/packages/PSGallery-Manager)**.
 
 ---
-<img width="1306" height="853" alt="Screenshot 2026-11-29 065804" src="https://github.com/user-attachments/assets/404984cd-900a-4910-b016-39a91fa2cd4d" />
+<img width="1306" height="853" alt="Screenshot 2026-11-29 152848" src="https://github.com/user-attachments/assets/153a6c60-1487-4626-9263-de9eaaecfaf4" />
 
 ## Key Features
 

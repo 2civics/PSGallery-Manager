@@ -10,7 +10,7 @@ A standalone Windows desktop GUI for browsing, installing, updating, translating
 View the official package listing on **[PowerShell Gallery](https://www.powershellgallery.com/packages/PSGallery-Manager)**.
 
 ---
-<img width="1266" height="853" alt="Screenshot 2026-11-27 130318" src="https://github.com/user-attachments/assets/65038131-3b16-4d94-8449-9faee570fa59" />
+<img width="1306" height="853" alt="Screenshot 2026-11-29 065804" src="https://github.com/user-attachments/assets/404984cd-900a-4910-b016-39a91fa2cd4d" />
 
 ## Key Features
 
@@ -87,6 +87,21 @@ To launch without prompting for Administrator elevation via UAC:
 ---
 
 ## Release History
+
+## What's New in v3.0.0
+
+### Added
+- **WPF Fluent Design Interface:** Rebuilt all 4 main views (`Discover Gallery`, `My Gallery & Local`, `Publish to Gallery`, `Settings & Keys`) and modal dialogs (`Desktop Shortcut Creator`, `Code Inspector`) in WPF XAML.
+- **Visual Icon Grid Picker:** Browse and filter embedded icons from `.dll`, `.exe`, and `.ico` files with one-click presets for `imageres.dll`, `shell32.dll`, `ddores.dll`, and `pifmgr.dll`.
+- **Live System Theme Sync:** `Auto` theme mode now reacts immediately to Windows light/dark preference changes via `SystemEvents.UserPreferenceChanged`.
+- **Windows 11 DWM Chrome:** Automatically applies dark title bars and rounded corners (`DwmSetWindowAttribute`) across the main window and all child dialogs.
+- **Modern Folder Picker:** Uses `Microsoft.Win32.OpenFolderDialog` on PowerShell 7.4+ with seamless fallback to `FolderBrowserDialog` on Windows PowerShell 5.1.
+
+### Changed
+- **Native DPI Scaling:** Replaced WinForms GDI scaling with resolution-independent WPF layout and `GridSplitter` panels.
+- **Sorting-Safe Grid Actions:** Replaced row-index lookups with direct `DataGrid.SelectedItem` binding.
+- **Non-Blocking Timers:** Replaced `Windows.Forms.Timer` and `DoEvents()` calls with WPF `DispatcherTimer` and async `Invoke-AsyncTask` jobs.
+- **Backwards Compatibility:** Existing `%LOCALAPPDATA%\PSGalleryManager\config.json` and DPAPI `apikey.dat` files continue to load without modification.
 
 ## What's New in v2.5.2
 

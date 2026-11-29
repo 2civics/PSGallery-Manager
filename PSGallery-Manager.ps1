@@ -1,6 +1,6 @@
 <#PSScriptInfo
 
-.VERSION 2.5.2
+.VERSION 3.0.0
 
 .GUID 8f4e2b91-6c3a-4d7e-9b12-5a8f0c3d7e91
 
@@ -10,23 +10,35 @@
 
 .COPYRIGHT (c) 2026 waresoft. All rights reserved.
 
-.TAGS PowerShellGallery PSGallery PowerShellGet PackageManagement GUI WinForms Windows Desktop Utility Automation DevOps Security Publish Publisher Scripts Modules ShortcutCreator DPAPI DarkMode
+.TAGS PowerShellGallery PSGallery PowerShellGet PackageManagement GUI WPF FluentDesign Windows Desktop Utility Automation DevOps Security Publish Publisher Scripts Modules ShortcutCreator DPAPI DarkMode
 
 .LICENSEURI https://opensource.org/licenses/MIT
 
 .PROJECTURI https://www.powershellgallery.com/packages/PSGallery-Manager/
 
 .RELEASENOTES
+v3.0.0:
+Complete ground-up UI and architecture overhaul from WinForms to WPF with Windows 11 Fluent Design. Existing config.json settings and DPAPI-encrypted API keys migrate automatically.
+
+Highlights:
+- WPF & Windows 11 Fluent Design UI: Rebuilt the entire interface in WPF XAML using an INotifyPropertyChanged ThemeManager, Segoe Fluent Icons, segmented PillRadio navigation, rounded cards, slim scrollbars, and GridSplitter split panes.
+- Live Adaptive Theme Sync: Auto, Dark, and Light modes now synchronize live with Windows system theme changes (UserPreferenceChanged) and apply DWM dark title bars and rounded window corners.
+- Native High-DPI & Resolution Independence: Vector-based WPF rendering with WorkArea clamping eliminates GDI scaling blur and clipping across mixed-DPI monitors and resolutions in both PowerShell 5.1 and 7.x.
+- Built-In Visual Icon Grid Picker: Added a visual icon browser for .dll, .exe, and .ico files (with presets for imageres.dll, shell32.dll, ddores.dll, and pifmgr.dll) directly inside the Desktop Shortcut Creator.
+- Sorting-Safe DataGrids & Modern Folder Picker: Bound DataGrids directly to row objects via SelectedItem so column sorting never breaks selection, and added native OpenFolderDialog support in PowerShell 7.4+ with automatic fallback on 5.1.
+- PowerShell 7.x Add-Type Compatibility Fix: Removed System.Drawing dependencies from inline C# compilation by passing explicit WPF assembly references and converting HICON handles natively via Imaging.CreateBitmapSourceFromHIcon.
+
 v2.5.2:
-- Fixed versioning info in toolbar.  Updated to v.2.5.1 but forgot to change it in the toolbar.  Had to bump to v2.5.2 to release fix.
+- Fixed versioning info in toolbar. Updated to v.2.5.1 but forgot to change it in the toolbar. Had to bump to v2.5.2 to release fix.
 
 v2.5.1:
-- Fixed PowerShell 7.x High-DPI & Multi-Resolution Layout: Configured DpiUnawareGdiScaled high-DPI mode, DPI AutoScale baselines, dynamic ComboBox item heights, and WorkingArea screen clamping so the UI renders cleanly across different resolutions and Windows display scales.
-- Responsive Toolbars & Dialogs: Converted header, filter, and package toolbars to wrapping FlowLayoutPanel/TableLayoutPanel containers, and rebuilt the Desktop Shortcut Creator with a 3-zone docked layout so the command preview and action buttons never clip or overlap on any screen size.
-- Fixed Cross-Edition Uninstall & Update Errors: Cleared inherited PSModulePath when spawning powershell.exe or pwsh.exe across editions, and replaced pipeline binding in Uninstall-Script/Uninstall-Module for full compatibility with inbox PowerShellGet 1.0.0.1.
-- Fixed AllUsers Elevation Prompt & Grid Sorting Selection: Bound row data directly to grid row tags, added fallback selection checks, and parented warning dialogs to the main form so non-elevated AllUsers uninstall/update attempts reliably prompt to elevate in PowerShell 7.x.
+- Fixed PowerShell 7.x High-DPI & Multi-Resolution Layout.
+- Fixed Cross-Edition Uninstall & Update Errors.
+- Fixed AllUsers Elevation Prompt & Grid Sorting Selection.
 
 #>
+
+#Requires -Version 5.1
 
 <#
 .SYNOPSIS
@@ -40,13 +52,12 @@ v2.5.1:
         - My Gallery & Local Packages: View your published PowerShell Gallery packages with live download totals, scan scripts and modules installed on your PC, check for newer versions, and update or uninstall them in one click.
         - Publish to PowerShell Gallery: Publish standalone .ps1 scripts or module folders (.psd1/.psm1) with one-click Major, Minor, or Patch version bumps, automatic metadata injection, and pre-publish validation.
         - Encrypted API Key Storage: Protect your PowerShell Gallery API key locally with Windows DPAPI encryption so you never have to paste it repeatedly.
-        - Desktop Shortcut Creator: Create Windows .lnk shortcuts for any .ps1 script with custom icons, hidden or normal window modes, execution policy bypass, and optional Administrator elevation.
+        - Desktop Shortcut Creator: Create Windows .lnk shortcuts for any .ps1 script with visual icon grid picking, hidden or normal window modes, execution policy bypass, and optional Administrator elevation.
 
 
 
-
-
-.PARAMETER NoElevate Prevents the application from requesting Administrator elevation via UAC on startup.
+.PARAMETER NoElevate
+    Prevents the application from requesting Administrator elevation via UAC on startup.
 #>
 
 [CmdletBinding()]
@@ -57,135 +68,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$script:AppVersion = '2.5.2'
-
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName System.Security
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-Add-Type -AssemblyName System.Web
+$script:AppVersion = '3.0.0'
 
 # ==============================================================================
-# 1. WIN32 HELPERS (CONSOLE HIDE, DWM TITLEBAR, UXTHEME, SHELL ICON PICKER)
-# ==============================================================================
-if (-not ([System.Management.Automation.PSTypeName]'PSGalWin32').Type) {
-Add-Type -AssemblyName System.Drawing
-$addTypeParams = @{}
-if ($PSVersionTable.PSEdition -eq 'Core') {
-    $seenAssemblies = @{}
-    $coreRefs = New-Object System.Collections.Generic.List[string]
-    foreach ($asm in [System.AppDomain]::CurrentDomain.GetAssemblies()) {
-        if (-not $asm.IsDynamic -and -not [string]::IsNullOrWhiteSpace($asm.Location)) {
-            $shortName = $asm.GetName().Name
-            if (-not $seenAssemblies.ContainsKey($shortName)) {
-                $seenAssemblies[$shortName] = $true
-                $coreRefs.Add($asm.Location)
-            }
-        }
-    }
-    $addTypeParams['ReferencedAssemblies'] = $coreRefs.ToArray()
-}
-else {
-    $addTypeParams['ReferencedAssemblies'] = 'System.Drawing'
-}
-Add-Type @addTypeParams -TypeDefinition @'
-
-using System;
-using System.Drawing;
-using System.IO;
-using System.Runtime.InteropServices;
-using System.Text;
-
-public static class PSGalWin32 {
-    [DllImport("kernel32.dll")]
-    public static extern IntPtr GetConsoleWindow();
-
-    [DllImport("user32.dll")]
-    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-
-    [DllImport("user32.dll")]
-    public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
-
-    public static void HideConsole() {
-        IntPtr hwnd = GetConsoleWindow();
-        if (hwnd != IntPtr.Zero) {
-            ShowWindow(hwnd, 0);
-            IntPtr root = GetAncestor(hwnd, 3);
-            if (root != IntPtr.Zero && root != hwnd) {
-                ShowWindow(root, 0);
-            }
-        }
-    }
-
-    [DllImport("dwmapi.dll", PreserveSig = true)]
-    public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-
-    public static void SetDarkTitleBar(IntPtr hwnd, bool dark) {
-        if (hwnd == IntPtr.Zero) return;
-        int val = dark ? 1 : 0;
-        if (DwmSetWindowAttribute(hwnd, 20, ref val, sizeof(int)) != 0) {
-            DwmSetWindowAttribute(hwnd, 19, ref val, sizeof(int));
-        }
-    }
-
-    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
-    public static extern int SetWindowTheme(IntPtr hWnd, string pszSubAppName, string pszSubIdList);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
-
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    public static extern int PickIconDlg(IntPtr hwndOwner, StringBuilder lpstrFile, int nMaxFile, ref int lpdwIconIndex);
-
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    public static extern uint ExtractIconEx(string lpszFile, int nIconIndex, IntPtr[] phiconLarge, IntPtr[] phiconSmall, uint nIcons);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    public static extern bool DestroyIcon(IntPtr hIcon);
-
-    public static Bitmap GetIconBitmap(string filePath, int index) {
-        if (string.IsNullOrWhiteSpace(filePath)) return null;
-        string expanded = Environment.ExpandEnvironmentVariables(filePath.Trim().Trim('"'));
-        if (!File.Exists(expanded)) return null;
-
-        IntPtr[] large = new IntPtr[1];
-        IntPtr[] small = new IntPtr[1];
-        uint count = ExtractIconEx(expanded, index, large, small, 1);
-
-        if (count > 0 && large[0] != IntPtr.Zero) {
-            try {
-                using (Icon ico = Icon.FromHandle(large[0])) {
-                    return ico.ToBitmap();
-                }
-            } finally {
-                DestroyIcon(large[0]);
-                if (small[0] != IntPtr.Zero) DestroyIcon(small[0]);
-            }
-        }
-        if (small[0] != IntPtr.Zero) DestroyIcon(small[0]);
-
-        if (expanded.EndsWith(".ico", StringComparison.OrdinalIgnoreCase)) {
-            try {
-                using (Icon ico = new Icon(expanded, 32, 32)) {
-                    return ico.ToBitmap();
-                }
-            } catch { }
-        }
-        return null;
-    }
-}
-'@ -ErrorAction SilentlyContinue
-}
-
-$script:HasWin32 = [bool]([System.Management.Automation.PSTypeName]'PSGalWin32').Type
-if ($script:HasWin32) {
-    try { [PSGalWin32]::HideConsole() } catch { }
-}
-
-try {
-
-# ==============================================================================
-# 2. SAFE PROPERTY ACCESSOR & CONFIGURATION / DPAPI VAULT PATHS
+# 1. SAFE PROPERTY ACCESSOR, CONFIG & STARTUP ELEVATION / STA ENFORCEMENT
 # ==============================================================================
 function Get-SafeProp {
     param(
@@ -295,9 +181,6 @@ function Save-AppConfig {
 
 $script:Config = Get-AppConfig
 
-# ==============================================================================
-# 3. AUTO-ELEVATION & STA THREAD ENFORCEMENT WITH GRACEFUL FALLBACK
-# ==============================================================================
 function Test-IsAdministrator {
     $identity  = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
@@ -305,6 +188,18 @@ function Test-IsAdministrator {
 }
 
 function Get-PowerShellHostPath {
+    $exeName = if ($PSVersionTable.PSVersion.Major -ge 6 -or $PSVersionTable.PSEdition -eq 'Core') {
+        'pwsh.exe'
+    }
+    else {
+        'powershell.exe'
+    }
+
+    $psHomeCandidate = Join-Path $PSHOME $exeName
+    if (Test-Path -LiteralPath $psHomeCandidate -PathType Leaf) {
+        return $psHomeCandidate
+    }
+
     try {
         $procPath = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
         if (-not [string]::IsNullOrWhiteSpace($procPath) -and ($procPath -match '\\(pwsh|powershell)\.exe$') -and (Test-Path -LiteralPath $procPath -PathType Leaf)) {
@@ -313,10 +208,7 @@ function Get-PowerShellHostPath {
     }
     catch { }
 
-    if ($PSVersionTable.PSEdition -eq 'Core') {
-        return (Join-Path -Path $PSHOME -ChildPath 'pwsh.exe')
-    }
-    return (Join-Path -Path $PSHOME -ChildPath 'powershell.exe')
+    return $exeName
 }
 
 function New-PowerShellRelaunchArgs {
@@ -343,18 +235,13 @@ $script:IsSTA   = ([Threading.Thread]::CurrentThread.GetApartmentState() -eq 'ST
 if ((-not $script:IsAdmin) -and (-not $NoElevate) -and $script:Config.AutoElevate) {
     $hostExe    = Get-PowerShellHostPath
     $scriptFile = $PSCommandPath
-
     if ($scriptFile -and (Test-Path -LiteralPath $scriptFile)) {
         $argList = New-PowerShellRelaunchArgs -ScriptFile $scriptFile
         try {
             Start-Process -FilePath $hostExe -ArgumentList $argList -Verb RunAs -WindowStyle Hidden -ErrorAction Stop
             exit 0
         }
-        catch {
-            if ($script:HasWin32) {
-                try { [PSGalWin32]::HideConsole() } catch { }
-            }
-        }
+        catch { }
     }
 }
 
@@ -376,23 +263,247 @@ catch {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 }
 
+Add-Type -AssemblyName PresentationFramework
+Add-Type -AssemblyName PresentationCore
+Add-Type -AssemblyName WindowsBase
+Add-Type -AssemblyName System.Xaml
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Security
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+Add-Type -AssemblyName System.Web
+
 # ==============================================================================
-# 4. DPI MODE, VISUAL STYLES & SHARED DPAPI CREDENTIAL HELPERS
+# 2. NATIVE WINDOWS 11 DWM, ICON EXTRACTOR & FLUENT THEME MANAGER (PS 5.1 + 7.x)
 # ==============================================================================
-if ($PSVersionTable.PSEdition -eq 'Core') {
-    try {
-        if (([System.Windows.Forms.Application]).GetMethod('SetHighDpiMode')) {
-            [void][System.Windows.Forms.Application]::SetHighDpiMode([System.Windows.Forms.HighDpiMode]::DpiUnawareGdiScaled)
+if (-not ([System.Management.Automation.PSTypeName]'PSGalSuite.ThemeManager').Type) {
+    $wpfRefs = @(
+        [System.Windows.Window].Assembly.Location,
+        [System.Windows.Media.SolidColorBrush].Assembly.Location,
+        [System.Windows.Media.Imaging.BitmapSource].Assembly.Location,
+        [System.Windows.Interop.Imaging].Assembly.Location,
+        [System.Windows.DependencyObject].Assembly.Location,
+        [System.Windows.Markup.IUriContext].Assembly.Location,
+        [System.ComponentModel.INotifyPropertyChanged].Assembly.Location,
+        [System.ComponentModel.TypeConverter].Assembly.Location
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+
+    Add-Type -ReferencedAssemblies $wpfRefs -TypeDefinition @"
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+namespace PSGalSuite {
+    public static class NativeMethods {
+        [DllImport("dwmapi.dll", PreserveSig = true)]
+        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool DestroyIcon(IntPtr hIcon);
+
+        [DllImport("kernel32.dll")]
+        public static extern IntPtr GetConsoleWindow();
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        public static extern uint ExtractIconExW(
+            string lpszFile,
+            int nIconIndex,
+            IntPtr[] phiconLarge,
+            IntPtr[] phiconSmall,
+            uint nIcons
+        );
+
+        public static void HideConsoleWindow() {
+            IntPtr hwnd = GetConsoleWindow();
+            if (hwnd != IntPtr.Zero) {
+                ShowWindow(hwnd, 0);
+                IntPtr root = GetAncestor(hwnd, 3);
+                if (root != IntPtr.Zero && root != hwnd) {
+                    ShowWindow(root, 0);
+                }
+            }
+        }
+
+        public static void ApplyWindowChromeAttributes(IntPtr hwnd, bool darkMode) {
+            if (hwnd == IntPtr.Zero) return;
+            int useDark = darkMode ? 1 : 0;
+            if (DwmSetWindowAttribute(hwnd, 20, ref useDark, sizeof(int)) != 0) {
+                DwmSetWindowAttribute(hwnd, 19, ref useDark, sizeof(int));
+            }
+            int cornerPref = 2;
+            DwmSetWindowAttribute(hwnd, 33, ref cornerPref, sizeof(int));
+        }
+
+        public static int GetEmbeddedIconCount(string filePath) {
+            if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) return 0;
+            try {
+                return (int)ExtractIconExW(filePath, -1, null, null, 0);
+            }
+            catch {
+                return 0;
+            }
+        }
+
+        public static BitmapSource ExtractIndexedIcon(string filePath, int index, int size) {
+            if (string.IsNullOrEmpty(filePath)) return null;
+            string expanded = Environment.ExpandEnvironmentVariables(filePath.Trim().Trim('"'));
+            if (!File.Exists(expanded)) return null;
+
+            IntPtr[] large = new IntPtr[1];
+            IntPtr[] small = new IntPtr[1];
+            try {
+                uint extracted = ExtractIconExW(expanded, index, large, small, 1);
+                IntPtr hIcon = (large[0] != IntPtr.Zero) ? large[0] : small[0];
+                if (extracted > 0 && hIcon != IntPtr.Zero) {
+                    BitmapSource bs = Imaging.CreateBitmapSourceFromHIcon(
+                        hIcon,
+                        Int32Rect.Empty,
+                        BitmapSizeOptions.FromWidthAndHeight(size, size)
+                    );
+                    bs.Freeze();
+                    return bs;
+                }
+            }
+            catch { }
+            finally {
+                if (large[0] != IntPtr.Zero) DestroyIcon(large[0]);
+                if (small[0] != IntPtr.Zero) DestroyIcon(small[0]);
+            }
+
+            if (expanded.EndsWith(".ico", StringComparison.OrdinalIgnoreCase)) {
+                try {
+                    BitmapFrame bf = BitmapFrame.Create(new Uri(expanded));
+                    bf.Freeze();
+                    return bf;
+                }
+                catch { }
+            }
+            return null;
         }
     }
-    catch { }
-}
-try {
-    [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false)
-}
-catch { }
-[System.Windows.Forms.Application]::EnableVisualStyles()
 
+    public class ThemeManager : INotifyPropertyChanged {
+        public event PropertyChangedEventHandler PropertyChanged;
+
+        public SolidColorBrush BgBrush { get; private set; }
+        public SolidColorBrush SurfaceBrush { get; private set; }
+        public SolidColorBrush CardBrush { get; private set; }
+        public SolidColorBrush CardHoverBrush { get; private set; }
+        public SolidColorBrush InputBrush { get; private set; }
+        public SolidColorBrush LogBrush { get; private set; }
+        public SolidColorBrush BorderBrush { get; private set; }
+        public SolidColorBrush TextBrush { get; private set; }
+        public SolidColorBrush MutedBrush { get; private set; }
+        public SolidColorBrush AccentBrush { get; private set; }
+        public SolidColorBrush AccentHoverBrush { get; private set; }
+        public SolidColorBrush AccentTextBrush { get; private set; }
+        public SolidColorBrush SelectedBgBrush { get; private set; }
+        public SolidColorBrush SelectedBdBrush { get; private set; }
+        public SolidColorBrush ScrollThumbBrush { get; private set; }
+        public SolidColorBrush DangerBrush { get; private set; }
+        public SolidColorBrush DangerHoverBrush { get; private set; }
+        public SolidColorBrush SuccessBrush { get; private set; }
+        public SolidColorBrush WarningBrush { get; private set; }
+        public SolidColorBrush ElevationBgBrush { get; private set; }
+        public SolidColorBrush ElevationFgBrush { get; private set; }
+
+        public ThemeManager() {
+            Configure(true, false);
+        }
+
+        private static SolidColorBrush MakeBrush(string hex) {
+            string h = hex.TrimStart('#');
+            byte a = 255;
+            int offset = 0;
+            if (h.Length == 8) {
+                a = Convert.ToByte(h.Substring(0, 2), 16);
+                offset = 2;
+            }
+            byte r = Convert.ToByte(h.Substring(offset, 2), 16);
+            byte g = Convert.ToByte(h.Substring(offset + 2, 2), 16);
+            byte b = Convert.ToByte(h.Substring(offset + 4, 2), 16);
+            SolidColorBrush brush = new SolidColorBrush(Color.FromArgb(a, r, g, b));
+            brush.Freeze();
+            return brush;
+        }
+
+        private void OnPropertyChanged(string name) {
+            PropertyChangedEventHandler handler = PropertyChanged;
+            if (handler != null) {
+                handler(this, new PropertyChangedEventArgs(name));
+            }
+        }
+
+        public void Configure(bool darkMode, bool isElevated) {
+            if (darkMode) {
+                BgBrush          = MakeBrush("#121418");
+                SurfaceBrush     = MakeBrush("#1A1D24");
+                CardBrush        = MakeBrush("#21252E");
+                CardHoverBrush   = MakeBrush("#2A2F3B");
+                InputBrush       = MakeBrush("#161920");
+                LogBrush         = MakeBrush("#0F1116");
+                BorderBrush      = MakeBrush("#2E3440");
+                TextBrush        = MakeBrush("#F3F4F6");
+                MutedBrush       = MakeBrush("#9CA3AF");
+                AccentBrush      = MakeBrush("#38BDF8");
+                AccentHoverBrush = MakeBrush("#0EA5E9");
+                AccentTextBrush  = MakeBrush("#0B1120");
+                SelectedBgBrush  = MakeBrush("#1E3A52");
+                SelectedBdBrush  = MakeBrush("#38BDF8");
+                ScrollThumbBrush = MakeBrush("#3B4252");
+                DangerBrush      = MakeBrush("#EF4444");
+                DangerHoverBrush = MakeBrush("#DC2626");
+                SuccessBrush     = MakeBrush("#22C55E");
+                WarningBrush     = MakeBrush("#F59E0B");
+                ElevationBgBrush = isElevated ? MakeBrush("#14532D") : MakeBrush("#78350F");
+                ElevationFgBrush = isElevated ? MakeBrush("#86EFAC") : MakeBrush("#FDE68A");
+            } else {
+                BgBrush          = MakeBrush("#F1F5F9");
+                SurfaceBrush     = MakeBrush("#FFFFFF");
+                CardBrush        = MakeBrush("#FFFFFF");
+                CardHoverBrush   = MakeBrush("#F8FAFC");
+                InputBrush       = MakeBrush("#F8FAFC");
+                LogBrush         = MakeBrush("#F8FAFC");
+                BorderBrush      = MakeBrush("#CBD5E1");
+                TextBrush        = MakeBrush("#0F172A");
+                MutedBrush       = MakeBrush("#64748B");
+                AccentBrush      = MakeBrush("#0284C7");
+                AccentHoverBrush = MakeBrush("#0369A1");
+                AccentTextBrush  = MakeBrush("#FFFFFF");
+                SelectedBgBrush  = MakeBrush("#E0F2FE");
+                SelectedBdBrush  = MakeBrush("#0284C7");
+                ScrollThumbBrush = MakeBrush("#CBD5E1");
+                DangerBrush      = MakeBrush("#DC2626");
+                DangerHoverBrush = MakeBrush("#B91C1C");
+                SuccessBrush     = MakeBrush("#16A34A");
+                WarningBrush     = MakeBrush("#D97706");
+                ElevationBgBrush = isElevated ? MakeBrush("#DCFCE7") : MakeBrush("#FEF3C7");
+                ElevationFgBrush = isElevated ? MakeBrush("#166534") : MakeBrush("#92400E");
+            }
+            OnPropertyChanged(string.Empty);
+        }
+    }
+}
+"@
+}
+
+try { [PSGalSuite.NativeMethods]::HideConsoleWindow() } catch { }
+
+try {
+
+# ==============================================================================
+# 3. DPAPI CREDENTIALS, SYSTEM THEME & FOLDER PICKER HELPERS
+# ==============================================================================
 function Save-ProtectedApiKey {
     param([Parameter(Mandatory)][AllowEmptyString()][string]$PlainApiKey)
 
@@ -438,169 +549,60 @@ function Get-EffectiveScope {
     }
 }
 
-# ==============================================================================
-# 5. UNIFIED THEME SYSTEM (AUTO WINDOWS DETECTION + MANUAL DARK / LIGHT)
-# ==============================================================================
-function Get-WindowsSystemTheme {
+function Get-WindowsIsDarkMode {
     try {
         $regPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
         $val = Get-ItemPropertyValue -Path $regPath -Name 'AppsUseLightTheme' -ErrorAction Stop
-        if ($val -eq 0) { return 'Dark' } else { return 'Light' }
+        return ($val -eq 0)
     }
     catch {
-        return 'Dark'
+        return $true
     }
 }
 
-function Get-ResolvedThemeName {
-    if ($script:Config.ThemeMode -in @('Dark', 'Light')) {
-        return $script:Config.ThemeMode
-    }
-    return (Get-WindowsSystemTheme)
-}
-
-function Get-ThemePalette {
-    $theme = Get-ResolvedThemeName
-    if ($theme -eq 'Dark') {
-        return @{
-            Name         = 'Dark'
-            IsDark       = $true
-            BgMain       = [Drawing.Color]::FromArgb(24, 26, 31)
-            BgHeader     = [Drawing.Color]::FromArgb(31, 34, 41)
-            BgPanel      = [Drawing.Color]::FromArgb(34, 38, 46)
-            BgInput      = [Drawing.Color]::FromArgb(43, 48, 59)
-            BgLog        = [Drawing.Color]::FromArgb(18, 20, 24)
-            BgGrid       = [Drawing.Color]::FromArgb(29, 32, 39)
-            BgGridAlt    = [Drawing.Color]::FromArgb(35, 39, 47)
-            BgGridHeader = [Drawing.Color]::FromArgb(42, 47, 57)
-            BgSelection  = [Drawing.Color]::FromArgb(45, 92, 168)
-            FgPrimary    = [Drawing.Color]::FromArgb(236, 240, 246)
-            FgSecondary  = [Drawing.Color]::FromArgb(164, 174, 190)
-            Accent       = [Drawing.Color]::FromArgb(56, 132, 244)
-            AccentHover  = [Drawing.Color]::FromArgb(76, 148, 255)
-            Success      = [Drawing.Color]::FromArgb(46, 160, 67)
-            Warning      = [Drawing.Color]::FromArgb(210, 153, 34)
-            Danger       = [Drawing.Color]::FromArgb(218, 54, 51)
-            Border       = [Drawing.Color]::FromArgb(64, 71, 86)
-            BtnSecondary = [Drawing.Color]::FromArgb(48, 54, 66)
-            BtnSecHover  = [Drawing.Color]::FromArgb(62, 70, 85)
-        }
-    }
-    else {
-        return @{
-            Name         = 'Light'
-            IsDark       = $false
-            BgMain       = [Drawing.Color]::FromArgb(244, 246, 250)
-            BgHeader     = [Drawing.Color]::FromArgb(255, 255, 255)
-            BgPanel      = [Drawing.Color]::FromArgb(255, 255, 255)
-            BgInput      = [Drawing.Color]::FromArgb(250, 251, 253)
-            BgLog        = [Drawing.Color]::FromArgb(248, 250, 252)
-            BgGrid       = [Drawing.Color]::FromArgb(255, 255, 255)
-            BgGridAlt    = [Drawing.Color]::FromArgb(247, 249, 252)
-            BgGridHeader = [Drawing.Color]::FromArgb(235, 239, 245)
-            BgSelection  = [Drawing.Color]::FromArgb(212, 230, 255)
-            FgPrimary    = [Drawing.Color]::FromArgb(24, 29, 38)
-            FgSecondary  = [Drawing.Color]::FromArgb(78, 88, 104)
-            Accent       = [Drawing.Color]::FromArgb(0, 103, 192)
-            AccentHover  = [Drawing.Color]::FromArgb(16, 118, 208)
-            Success      = [Drawing.Color]::FromArgb(26, 127, 55)
-            Warning      = [Drawing.Color]::FromArgb(176, 118, 12)
-            Danger       = [Drawing.Color]::FromArgb(196, 43, 43)
-            Border       = [Drawing.Color]::FromArgb(204, 211, 222)
-            BtnSecondary = [Drawing.Color]::FromArgb(234, 238, 245)
-            BtnSecHover  = [Drawing.Color]::FromArgb(220, 226, 236)
-        }
+function Resolve-UseDarkMode {
+    param([string]$Mode)
+    switch ($Mode) {
+        'Dark'  { return $true }
+        'Light' { return $false }
+        default { return (Get-WindowsIsDarkMode) }
     }
 }
 
-function Initialize-ThemedComboBox {
-    param([Parameter(Mandatory)][System.Windows.Forms.ComboBox]$ComboBox)
+function Select-FolderPathDialog {
+    param(
+        [string]$Title = 'Select Folder',
+        [string]$InitialPath = '',
+        [System.Windows.Window]$Owner = $null
+    )
 
-    $ComboBox.FlatStyle  = 'Flat'
-    $ComboBox.DrawMode   = 'OwnerDrawFixed'
-    $measuredH           = [System.Windows.Forms.TextRenderer]::MeasureText('Ag', $ComboBox.Font).Height
-    $ComboBox.ItemHeight = [Math]::Max(20, $measuredH + 6)
-
-    $ComboBox.Add_HandleCreated({
-        param($sender, $e)
-        if ($script:HasWin32) {
-            $p = Get-ThemePalette
-            try {
-                $subApp = if ($p.IsDark) { 'DarkMode_CFD' } else { 'Explorer' }
-                [void][PSGalWin32]::SetWindowTheme($sender.Handle, $subApp, $null)
-            }
-            catch { }
+    if ([bool]('Microsoft.Win32.OpenFolderDialog' -as [type])) {
+        $ofd = New-Object Microsoft.Win32.OpenFolderDialog
+        $ofd.Title = $Title
+        if (-not [string]::IsNullOrWhiteSpace($InitialPath) -and (Test-Path -LiteralPath $InitialPath -PathType Container)) {
+            $ofd.InitialDirectory = $InitialPath
         }
-    })
+        $res = if ($null -ne $Owner) { $ofd.ShowDialog($Owner) } else { $ofd.ShowDialog() }
+        if ($res -eq $true) { return $ofd.FolderName }
+        return $null
+    }
 
-    $ComboBox.Add_DrawItem({
-        param($sender, $e)
-        $p = Get-ThemePalette
-
-        if ($e.Index -lt 0 -or $e.Index -ge $sender.Items.Count) {
-            $bgBrush = New-Object System.Drawing.SolidBrush($p.BgInput)
-            $e.Graphics.FillRectangle($bgBrush, $e.Bounds)
-            $bgBrush.Dispose()
-            return
-        }
-
-        $isSelected = (($e.State -band [System.Windows.Forms.DrawItemState]::Selected) -eq [System.Windows.Forms.DrawItemState]::Selected) -and
-                      (($e.State -band [System.Windows.Forms.DrawItemState]::ComboBoxEdit) -ne [System.Windows.Forms.DrawItemState]::ComboBoxEdit)
-
-        $bgColor = if ($isSelected) { $p.Accent } else { $p.BgInput }
-        $fgColor = if (-not $sender.Enabled) {
-            $p.FgSecondary
-        }
-        elseif ($isSelected) {
-            [System.Drawing.Color]::White
-        }
-        else {
-            $p.FgPrimary
-        }
-
-        $bgBrush = New-Object System.Drawing.SolidBrush($bgColor)
-        $fgBrush = New-Object System.Drawing.SolidBrush($fgColor)
-        $e.Graphics.FillRectangle($bgBrush, $e.Bounds)
-
-        $itemText = $sender.GetItemText($sender.Items[$e.Index])
-        $textRect = New-Object System.Drawing.RectangleF(($e.Bounds.X + 4), ($e.Bounds.Y + 2), ($e.Bounds.Width - 6), $e.Bounds.Height)
-        $e.Graphics.DrawString($itemText, $sender.Font, $fgBrush, $textRect)
-
-        $bgBrush.Dispose()
-        $fgBrush.Dispose()
-    })
-}
-
-function Initialize-ThemedGroupBox {
-    param([Parameter(Mandatory)][System.Windows.Forms.GroupBox]$GroupBox)
-
-    $GroupBox.Add_Paint({
-        param($sender, $e)
-        $p = Get-ThemePalette
-        $e.Graphics.Clear($sender.BackColor)
-
-        $displayTitle = ($sender.Text -replace '&&', '&')
-        $textSize     = $e.Graphics.MeasureString($displayTitle, $sender.Font)
-        $topOffset    = [int]($textSize.Height / 2)
-        $borderRect   = New-Object System.Drawing.Rectangle(0, $topOffset, ($sender.Width - 1), ($sender.Height - $topOffset - 1))
-
-        $pen = New-Object System.Drawing.Pen($p.Border)
-        $e.Graphics.DrawRectangle($pen, $borderRect)
-        $pen.Dispose()
-
-        $textRect = New-Object System.Drawing.Rectangle(10, 0, ([int]$textSize.Width + 8), ([int]$textSize.Height + 2))
-        $bgBrush  = New-Object System.Drawing.SolidBrush($sender.BackColor)
-        $e.Graphics.FillRectangle($bgBrush, $textRect)
-        $bgBrush.Dispose()
-
-        $fgBrush = New-Object System.Drawing.SolidBrush($p.Accent)
-        $e.Graphics.DrawString($displayTitle, $sender.Font, $fgBrush, 12, 0)
-        $fgBrush.Dispose()
-    })
+    $fbd = New-Object System.Windows.Forms.FolderBrowserDialog
+    $fbd.Description = $Title
+    $fbd.ShowNewFolderButton = $true
+    if (-not [string]::IsNullOrWhiteSpace($InitialPath) -and (Test-Path -LiteralPath $InitialPath -PathType Container)) {
+        $fbd.SelectedPath = $InitialPath
+    }
+    $res = $fbd.ShowDialog()
+    $fbd.Dispose()
+    if ($res -eq [System.Windows.Forms.DialogResult]::OK) {
+        return $fbd.SelectedPath
+    }
+    return $null
 }
 
 # ==============================================================================
-# 6. NON-BLOCKING BACKGROUND TASK RUNNER (THREAD-SAFE WITH STATE PASSING)
+# 4. NON-BLOCKING BACKGROUND TASK RUNNER (WPF DISPATCHERTIMER)
 # ==============================================================================
 $script:ActiveTasks = New-Object System.Collections.ArrayList
 
@@ -620,8 +622,8 @@ function Invoke-AsyncTask {
 
     $asyncResult = $ps.BeginInvoke()
 
-    $timer = New-Object System.Windows.Forms.Timer
-    $timer.Interval = 90
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds(85)
 
     $taskState = [PSCustomObject]@{
         PowerShell  = $ps
@@ -645,7 +647,6 @@ function Invoke-AsyncTask {
 
         if ($currentTask.AsyncResult.IsCompleted) {
             $currentTask.Timer.Stop()
-            $currentTask.Timer.Dispose()
             [void]$script:ActiveTasks.Remove($currentTask)
 
             $output = $null
@@ -674,7 +675,7 @@ function Invoke-AsyncTask {
 }
 
 # ==============================================================================
-# 7. POWERSHELL GALLERY ODATA PARSER HELPERS
+# 5. POWERSHELL GALLERY ODATA PARSER HELPERS
 # ==============================================================================
 $script:GalleryCategories = @(
     'All Categories', 'Automation', 'Security', 'Networking', 'ActiveDirectory',
@@ -824,1711 +825,1519 @@ $script:ODataParserBlock = {
 }
 
 # ==============================================================================
-# 8. BUILD MAIN FORM & TOP NAVIGATION
+# 6. MAIN FLUENT WPF WINDOW XAML (MATCHING SHORTCUT STUDIO THEME ARCHITECTURE)
 # ==============================================================================
-$fontUi        = New-Object Drawing.Font('Segoe UI', 9.5)
-$fontUiBold    = New-Object Drawing.Font('Segoe UI', 9.5, [Drawing.FontStyle]::Bold)
-$fontTitle     = New-Object Drawing.Font('Segoe UI', 13, [Drawing.FontStyle]::Bold)
-$fontSubHeader = New-Object Drawing.Font('Segoe UI', 10.5, [Drawing.FontStyle]::Bold)
-$fontBadge     = New-Object Drawing.Font('Segoe UI', 8.5, [Drawing.FontStyle]::Bold)
-$fontSmall     = New-Object Drawing.Font('Segoe UI', 8.5)
-$fontMono      = New-Object Drawing.Font('Consolas', 9.25)
+$themeAsm = [PSGalSuite.ThemeManager].Assembly.GetName().Name
 
-$toolTip = New-Object System.Windows.Forms.ToolTip
+$mainXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:pm="clr-namespace:PSGalSuite;assembly=$themeAsm"
+        Title="PSGallery Manager"
+        Width="1320" Height="860" MinWidth="920" MinHeight="600"
+        WindowStartupLocation="CenterScreen"
+        FontFamily="Segoe UI" FontSize="13"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
 
-$form = New-Object Windows.Forms.Form
-$form.SuspendLayout()
-$form.AutoScaleDimensions = New-Object Drawing.SizeF(96, 96)
-$form.AutoScaleMode = [Windows.Forms.AutoScaleMode]::Dpi
-$form.Text = "PowerShell Gallery Manager & Publisher v$($script:AppVersion)"
-$form.Size = New-Object Drawing.Size(1280, 860)
-$form.MinimumSize = New-Object Drawing.Size(860, 580)
-$form.StartPosition = 'CenterScreen'
-$form.WindowState = 'Normal'
-$form.ShowInTaskbar = $true
-$form.Font = $fontUi
+    <Window.Resources>
+        <pm:ThemeManager x:Key="Theme"/>
 
-# --- Top Header Bar (Responsive 2-column TableLayoutPanel) ---
-$pnlHeader = New-Object Windows.Forms.TableLayoutPanel
-$pnlHeader.Dock = 'Top'
-$pnlHeader.AutoSize = $true
-$pnlHeader.AutoSizeMode = 'GrowAndShrink'
-$pnlHeader.ColumnCount = 2
-$pnlHeader.RowCount = 1
-$pnlHeader.Padding = New-Object Windows.Forms.Padding(12, 8, 12, 8)
-[void]$pnlHeader.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent, 100)))
-[void]$pnlHeader.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::AutoSize)))
-[void]$pnlHeader.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::AutoSize)))
-$form.Controls.Add($pnlHeader)
+        <Style TargetType="{x:Type ScrollBar}">
+            <Setter Property="Width" Value="8"/>
+            <Setter Property="MinWidth" Value="8"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type ScrollBar}">
+                        <Grid Background="Transparent" Margin="1,2">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                <Track.Thumb>
+                                    <Thumb>
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="{x:Type Thumb}">
+                                                <Border Background="{Binding ScrollThumbBrush, Source={StaticResource Theme}}" CornerRadius="4"/>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Orientation" Value="Horizontal">
+                                <Setter Property="Width" Value="Auto"/>
+                                <Setter Property="Height" Value="8"/>
+                                <Setter Property="MinHeight" Value="8"/>
+                                <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-$pnlHeaderLeft = New-Object Windows.Forms.FlowLayoutPanel
-$pnlHeaderLeft.Dock = 'Fill'
-$pnlHeaderLeft.FlowDirection = 'LeftToRight'
-$pnlHeaderLeft.WrapContents = $true
-$pnlHeaderLeft.AutoSize = $true
-$pnlHeaderLeft.AutoSizeMode = 'GrowAndShrink'
-$pnlHeaderLeft.Margin = New-Object Windows.Forms.Padding(0)
-$pnlHeader.Controls.Add($pnlHeaderLeft, 0, 0)
+        <Style x:Key="PrimaryButton" TargetType="Button">
+            <Setter Property="Background" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="Foreground" Value="{Binding AccentTextBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="15,7"/>
+            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{Binding AccentHoverBrush, Source={StaticResource Theme}}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
 
-$lblAppTitle = New-Object Windows.Forms.Label
-$lblAppTitle.Text = 'PSGallery Suite'
-$lblAppTitle.Font = $fontTitle
-$lblAppTitle.AutoSize = $true
-$lblAppTitle.Margin = New-Object Windows.Forms.Padding(4, 6, 16, 4)
-$pnlHeaderLeft.Controls.Add($lblAppTitle)
+        <Style x:Key="SecondaryButton" TargetType="Button">
+            <Setter Property="Background" Value="{Binding CardBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="BorderBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{Binding CardHoverBrush, Source={StaticResource Theme}}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
 
-$btnNavDiscover = New-Object Windows.Forms.Button
-$btnNavDiscover.Text = 'Discover Gallery'
-$btnNavDiscover.Font = $fontUiBold
-$btnNavDiscover.Size = New-Object Drawing.Size(135, 34)
-$btnNavDiscover.Margin = New-Object Windows.Forms.Padding(0, 2, 6, 2)
-$btnNavDiscover.FlatStyle = 'Flat'
-$btnNavDiscover.Cursor = 'Hand'
-$pnlHeaderLeft.Controls.Add($btnNavDiscover)
+        <Style x:Key="DangerButton" TargetType="Button">
+            <Setter Property="Background" Value="{Binding CardBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="Foreground" Value="{Binding DangerBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="BorderBrush" Value="{Binding DangerBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{Binding DangerBrush, Source={StaticResource Theme}}"/>
+                    <Setter Property="Foreground" Value="#FFFFFF"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
 
-$btnNavMyScripts = New-Object Windows.Forms.Button
-$btnNavMyScripts.Text = 'My Gallery && Local'
-$btnNavMyScripts.Font = $fontUiBold
-$btnNavMyScripts.Size = New-Object Drawing.Size(145, 34)
-$btnNavMyScripts.Margin = New-Object Windows.Forms.Padding(0, 2, 6, 2)
-$btnNavMyScripts.FlatStyle = 'Flat'
-$btnNavMyScripts.Cursor = 'Hand'
-$pnlHeaderLeft.Controls.Add($btnNavMyScripts)
+        <Style x:Key="PillRadio" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{Binding MutedBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="13,6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter Property="Background" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/>
+                    <Setter Property="Foreground" Value="{Binding AccentTextBrush, Source={StaticResource Theme}}"/>
+                </Trigger>
+                <MultiTrigger>
+                    <MultiTrigger.Conditions>
+                        <Condition Property="IsMouseOver" Value="True"/>
+                        <Condition Property="IsChecked" Value="False"/>
+                    </MultiTrigger.Conditions>
+                    <Setter Property="Background" Value="{Binding CardHoverBrush, Source={StaticResource Theme}}"/>
+                    <Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/>
+                </MultiTrigger>
+            </Style.Triggers>
+        </Style>
 
-$btnNavPublish = New-Object Windows.Forms.Button
-$btnNavPublish.Text = 'Publish to Gallery'
-$btnNavPublish.Font = $fontUiBold
-$btnNavPublish.Size = New-Object Drawing.Size(140, 34)
-$btnNavPublish.Margin = New-Object Windows.Forms.Padding(0, 2, 6, 2)
-$btnNavPublish.FlatStyle = 'Flat'
-$btnNavPublish.Cursor = 'Hand'
-$pnlHeaderLeft.Controls.Add($btnNavPublish)
+        <Style x:Key="ModernTextBox" TargetType="TextBox">
+            <Setter Property="Background" Value="{Binding InputBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="CaretBrush" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="BorderBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="9,6"/>
+            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7">
+                            <Grid>
+                                <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                                <TextBlock x:Name="Watermark" Text="{TemplateBinding Tag}" Margin="11,6,9,6" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" Opacity="0.7" IsHitTestVisible="False" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" Visibility="Collapsed"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Text" Value="">
+                                <Setter TargetName="Watermark" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-$btnNavSettings = New-Object Windows.Forms.Button
-$btnNavSettings.Text = 'Settings && Keys'
-$btnNavSettings.Font = $fontUiBold
-$btnNavSettings.Size = New-Object Drawing.Size(125, 34)
-$btnNavSettings.Margin = New-Object Windows.Forms.Padding(0, 2, 6, 2)
-$btnNavSettings.FlatStyle = 'Flat'
-$btnNavSettings.Cursor = 'Hand'
-$pnlHeaderLeft.Controls.Add($btnNavSettings)
+        <Style x:Key="ModernPasswordBox" TargetType="PasswordBox">
+            <Setter Property="Background" Value="{Binding InputBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="CaretBrush" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="BorderBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="9,6"/>
+            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="PasswordBox">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-$pnlHeaderRight = New-Object Windows.Forms.FlowLayoutPanel
-$pnlHeaderRight.Dock = 'Top'
-$pnlHeaderRight.FlowDirection = 'RightToLeft'
-$pnlHeaderRight.WrapContents = $false
-$pnlHeaderRight.AutoSize = $true
-$pnlHeaderRight.AutoSizeMode = 'GrowAndShrink'
-$pnlHeaderRight.Padding = New-Object Windows.Forms.Padding(0, 2, 0, 0)
-$pnlHeaderRight.Margin = New-Object Windows.Forms.Padding(8, 0, 0, 0)
-$pnlHeader.Controls.Add($pnlHeaderRight, 1, 0)
+        <Style x:Key="ModernCheckBox" TargetType="CheckBox">
+            <Setter Property="Background" Value="{Binding InputBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="BorderBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border x:Name="Box" Width="18" Height="18" CornerRadius="5" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                                <TextBlock x:Name="CheckGlyph" Text="&#xE73E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11" Foreground="{Binding AccentTextBrush, Source={StaticResource Theme}}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+                            </Border>
+                            <ContentPresenter Margin="9,0,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="CheckGlyph" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter Property="Background" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/>
+                    <Setter Property="BorderBrush" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
 
-$cmbTheme = New-Object Windows.Forms.ComboBox
-$cmbTheme.DropDownStyle = 'DropDownList'
-$cmbTheme.Width = 96
-$cmbTheme.Font = $fontUi
-[void]$cmbTheme.Items.AddRange(@('Auto', 'Dark', 'Light'))
-$cmbTheme.SelectedItem = if ($script:Config.ThemeMode -in @('Auto', 'Dark', 'Light')) { $script:Config.ThemeMode } else { 'Auto' }
-$cmbTheme.Margin = New-Object Windows.Forms.Padding(6, 4, 0, 0)
-$pnlHeaderRight.Controls.Add($cmbTheme)
+        <Style x:Key="ModernRadioButton" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border x:Name="Outer" Width="18" Height="18" CornerRadius="9" Background="{Binding InputBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1.5" Margin="0,0,8,0">
+                                <Ellipse x:Name="Dot" Width="8" Height="8" Fill="{Binding AccentTextBrush, Source={StaticResource Theme}}" Visibility="Collapsed"/>
+                            </Border>
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Outer" Property="Background" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/>
+                                <Setter TargetName="Outer" Property="BorderBrush" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/>
+                                <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-$lblThemeTitle = New-Object Windows.Forms.Label
-$lblThemeTitle.Text = 'Theme:'
-$lblThemeTitle.AutoSize = $true
-$lblThemeTitle.Margin = New-Object Windows.Forms.Padding(10, 8, 2, 0)
-$pnlHeaderRight.Controls.Add($lblThemeTitle)
+        <Style x:Key="ModernComboBox" TargetType="ComboBox">
+            <Setter Property="Background" Value="{Binding InputBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="BorderBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleButton" Focusable="False" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}" ClickMode="Press">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border Background="{Binding InputBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="7">
+                                            <TextBlock Text="&#xE70D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        </Border>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter IsHitTestVisible="False" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" Margin="10,0,26,0" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+                            <Popup x:Name="Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
+                                <Border Background="{Binding CardBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="7" Margin="0,4,0,0" MinWidth="{TemplateBinding ActualWidth}">
+                                    <ScrollViewer MaxHeight="260">
+                                        <ItemsPresenter/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-$btnShortcutDlgTop = New-Object Windows.Forms.Button
-$btnShortcutDlgTop.Text = 'Desktop Shortcut...'
-$btnShortcutDlgTop.Font = $fontBadge
-$btnShortcutDlgTop.Size = New-Object Drawing.Size(130, 28)
-$btnShortcutDlgTop.FlatStyle = 'Flat'
-$btnShortcutDlgTop.Cursor = 'Hand'
-$btnShortcutDlgTop.Margin = New-Object Windows.Forms.Padding(8, 3, 0, 0)
-$pnlHeaderRight.Controls.Add($btnShortcutDlgTop)
+        <Style TargetType="ComboBoxItem">
+            <Setter Property="Padding" Value="10,7"/>
+            <Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="5" Margin="3,2">
+                            <ContentPresenter/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsHighlighted" Value="True">
+                    <Setter Property="Background" Value="{Binding CardHoverBrush, Source={StaticResource Theme}}"/>
+                </Trigger>
+                <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Background" Value="{Binding SelectedBgBrush, Source={StaticResource Theme}}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
 
-$btnElevateNow = New-Object Windows.Forms.Button
-$btnElevateNow.Text = 'Elevate'
-$btnElevateNow.Font = $fontBadge
-$btnElevateNow.Size = New-Object Drawing.Size(74, 28)
-$btnElevateNow.FlatStyle = 'Flat'
-$btnElevateNow.Cursor = 'Hand'
-$btnElevateNow.Visible = (-not $script:IsAdmin)
-$btnElevateNow.Margin = New-Object Windows.Forms.Padding(6, 3, 0, 0)
-$pnlHeaderRight.Controls.Add($btnElevateNow)
+        <Style TargetType="DataGrid">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="RowBackground" Value="Transparent"/>
+            <Setter Property="AlternatingRowBackground" Value="{Binding InputBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="HorizontalGridLinesBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="GridLinesVisibility" Value="Horizontal"/>
+            <Setter Property="HeadersVisibility" Value="Column"/>
+            <Setter Property="AutoGenerateColumns" Value="False"/>
+            <Setter Property="IsReadOnly" Value="True"/>
+            <Setter Property="SelectionMode" Value="Single"/>
+            <Setter Property="SelectionUnit" Value="FullRow"/>
+            <Setter Property="CanUserAddRows" Value="False"/>
+            <Setter Property="CanUserDeleteRows" Value="False"/>
+            <Setter Property="CanUserResizeRows" Value="False"/>
+            <Setter Property="RowHeight" Value="34"/>
+            <Setter Property="ColumnHeaderHeight" Value="36"/>
+        </Style>
 
-$lblModeBadge = New-Object Windows.Forms.Label
-$lblModeBadge.Text = if ($script:IsAdmin) { ' ADMIN ' } else { ' STANDARD ' }
-$lblModeBadge.Font = $fontBadge
-$lblModeBadge.AutoSize = $true
-$lblModeBadge.Padding = New-Object Windows.Forms.Padding(6, 5, 6, 5)
-$lblModeBadge.Margin = New-Object Windows.Forms.Padding(6, 4, 0, 0)
-$pnlHeaderRight.Controls.Add($lblModeBadge)
+        <Style TargetType="DataGridColumnHeader">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Background" Value="{Binding CardBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="BorderBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="BorderThickness" Value="0,0,1,1"/>
+            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
 
-# --- Status Bar at Bottom ---
-$pnlStatus = New-Object Windows.Forms.Panel
-$pnlStatus.Dock = 'Bottom'
-$pnlStatus.Height = 32
-$pnlStatus.Padding = New-Object Windows.Forms.Padding(14, 6, 14, 6)
-$form.Controls.Add($pnlStatus)
+        <Style TargetType="DataGridRow">
+            <Setter Property="BorderThickness" Value="0"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{Binding CardHoverBrush, Source={StaticResource Theme}}"/>
+                </Trigger>
+                <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Background" Value="{Binding SelectedBgBrush, Source={StaticResource Theme}}"/>
+                    <Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
 
-$lblStatus = New-Object Windows.Forms.Label
-$lblStatus.Text = 'Ready.'
-$lblStatus.Dock = 'Fill'
-$lblStatus.TextAlign = 'MiddleLeft'
-$pnlStatus.Controls.Add($lblStatus)
+        <Style TargetType="DataGridCell">
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="9,0"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="DataGridCell">
+                        <Border Padding="{TemplateBinding Padding}" Background="Transparent">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
 
-$lblUserBadge = New-Object Windows.Forms.Label
-$lblUserBadge.Dock = 'Right'
-$lblUserBadge.Width = 280
-$lblUserBadge.TextAlign = 'MiddleRight'
-$pnlStatus.Controls.Add($lblUserBadge)
+        <Style TargetType="ContextMenu">
+            <Setter Property="Background" Value="{Binding CardBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="BorderBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="4"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContextMenu">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <StackPanel IsItemsHost="True"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-# --- Main Content Container ---
-$pnlMain = New-Object Windows.Forms.Panel
-$pnlMain.Dock = 'Fill'
-$pnlMain.Padding = New-Object Windows.Forms.Padding(14, 10, 14, 10)
-$form.Controls.Add($pnlMain)
-$pnlMain.BringToFront()
+        <Style TargetType="MenuItem">
+            <Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="5" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{Binding CardHoverBrush, Source={StaticResource Theme}}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
 
-# ==============================================================================
-# VIEW 1: DISCOVER GALLERY
-# ==============================================================================
-$viewDiscover = New-Object Windows.Forms.Panel
-$viewDiscover.Dock = 'Fill'
-$pnlMain.Controls.Add($viewDiscover)
+    <Window.Background>
+        <Binding Path="BgBrush" Source="{StaticResource Theme}"/>
+    </Window.Background>
+    <Window.Foreground>
+        <Binding Path="TextBrush" Source="{StaticResource Theme}"/>
+    </Window.Foreground>
 
-$pnlFilter = New-Object Windows.Forms.FlowLayoutPanel
-$pnlFilter.Dock = 'Top'
-$pnlFilter.WrapContents = $true
-$pnlFilter.AutoSize = $true
-$pnlFilter.AutoSizeMode = 'GrowAndShrink'
-$pnlFilter.Padding = New-Object Windows.Forms.Padding(10, 8, 10, 8)
-$viewDiscover.Controls.Add($pnlFilter)
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
 
-$lblCat = New-Object Windows.Forms.Label
-$lblCat.Text = 'Category:'
-$lblCat.AutoSize = $true
-$lblCat.Margin = New-Object Windows.Forms.Padding(2, 7, 4, 4)
-$pnlFilter.Controls.Add($lblCat)
+        <!-- TOP HEADER BAR -->
+        <Border Grid.Row="0" Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="0,0,0,1" Padding="20,12">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
 
-$cmbCategory = New-Object Windows.Forms.ComboBox
-$cmbCategory.DropDownStyle = 'DropDownList'
-$cmbCategory.Size = New-Object Drawing.Size(155, 26)
-$cmbCategory.Margin = New-Object Windows.Forms.Padding(0, 3, 10, 3)
-[void]$cmbCategory.Items.AddRange($script:GalleryCategories)
-$cmbCategory.SelectedIndex = 0
-$pnlFilter.Controls.Add($cmbCategory)
+                <Grid Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Grid.Column="0" Width="38" Height="38" CornerRadius="9" Background="{Binding AccentBrush, Source={StaticResource Theme}}" Margin="0,0,12,0">
+                        <TextBlock Text="&#xE756;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" Foreground="{Binding AccentTextBrush, Source={StaticResource Theme}}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="PSGallery Manager" FontSize="17" FontWeight="SemiBold" Foreground="{Binding TextBrush, Source={StaticResource Theme}}"/>
+                        <TextBlock x:Name="TxtHeaderSubtitle" Text="Discover, Manage &amp; Publish PowerShell Gallery Packages" FontSize="12" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                </Grid>
 
-$lblType = New-Object Windows.Forms.Label
-$lblType.Text = 'Type:'
-$lblType.AutoSize = $true
-$lblType.Margin = New-Object Windows.Forms.Padding(2, 7, 4, 4)
-$pnlFilter.Controls.Add($lblType)
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Background="{Binding ElevationBgBrush, Source={StaticResource Theme}}" CornerRadius="6" Padding="10,5" Margin="0,0,8,0" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xEA18;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" Foreground="{Binding ElevationFgBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBlock x:Name="TxtElevation" Text="Standard User" FontSize="12" FontWeight="SemiBold" Foreground="{Binding ElevationFgBrush, Source={StaticResource Theme}}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
 
-$cmbItemType = New-Object Windows.Forms.ComboBox
-$cmbItemType.DropDownStyle = 'DropDownList'
-$cmbItemType.Size = New-Object Drawing.Size(105, 26)
-$cmbItemType.Margin = New-Object Windows.Forms.Padding(0, 3, 10, 3)
-[void]$cmbItemType.Items.AddRange(@('Scripts', 'All', 'Modules'))
-$cmbItemType.SelectedIndex = 0
-$pnlFilter.Controls.Add($cmbItemType)
+                    <Button x:Name="btnElevateNow" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" MinHeight="30" Padding="10,5">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE72E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBlock Text="Elevate" FontSize="12" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
 
-$lblSort = New-Object Windows.Forms.Label
-$lblSort.Text = 'Sort:'
-$lblSort.AutoSize = $true
-$lblSort.Margin = New-Object Windows.Forms.Padding(2, 7, 4, 4)
-$pnlFilter.Controls.Add($lblSort)
+                    <Button x:Name="btnShortcutDlgTop" Style="{StaticResource SecondaryButton}" Margin="0,0,10,0" MinHeight="30" Padding="11,5">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE71B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" Foreground="{Binding AccentBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBlock Text="Desktop Shortcut..." FontSize="12" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
 
-$cmbSort = New-Object Windows.Forms.ComboBox
-$cmbSort.DropDownStyle = 'DropDownList'
-$cmbSort.Size = New-Object Drawing.Size(150, 26)
-$cmbSort.Margin = New-Object Windows.Forms.Padding(0, 3, 12, 3)
-[void]$cmbSort.Items.AddRange(@('Most Downloaded', 'Recently Updated', 'Name (A-Z)'))
-$cmbSort.SelectedIndex = 0
-$pnlFilter.Controls.Add($cmbSort)
+                    <Border Background="{Binding InputBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="7" Padding="3">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="rbThemeAuto" Content="Auto" Style="{StaticResource PillRadio}" GroupName="ThemeGroup" IsChecked="True" FontSize="11.5" Padding="10,5"/>
+                            <RadioButton x:Name="rbThemeDark" Content="Dark" Style="{StaticResource PillRadio}" GroupName="ThemeGroup" Margin="2,0" FontSize="11.5" Padding="10,5"/>
+                            <RadioButton x:Name="rbThemeLight" Content="Light" Style="{StaticResource PillRadio}" GroupName="ThemeGroup" FontSize="11.5" Padding="10,5"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </Border>
 
-$txtSearch = New-Object Windows.Forms.TextBox
-$txtSearch.Size = New-Object Drawing.Size(250, 26)
-$txtSearch.Margin = New-Object Windows.Forms.Padding(0, 3, 8, 3)
-$txtSearch.BorderStyle = 'FixedSingle'
-$pnlFilter.Controls.Add($txtSearch)
+        <!-- NAVIGATION BAR -->
+        <Border Grid.Row="1" Background="{Binding BgBrush, Source={StaticResource Theme}}" Padding="20,12,20,4">
+            <Border HorizontalAlignment="Left" Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="8" Padding="4">
+                <WrapPanel Orientation="Horizontal">
+                    <RadioButton x:Name="rbNavDiscover" Style="{StaticResource PillRadio}" GroupName="MainNavGroup" IsChecked="True" Padding="14,7">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                            <TextBlock Text="Discover Gallery" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="rbNavMyScripts" Style="{StaticResource PillRadio}" GroupName="MainNavGroup" Margin="4,0,0,0" Padding="14,7">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                            <TextBlock Text="My Gallery &amp; Local" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="rbNavPublish" Style="{StaticResource PillRadio}" GroupName="MainNavGroup" Margin="4,0,0,0" Padding="14,7">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE898;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                            <TextBlock Text="Publish to Gallery" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="rbNavSettings" Style="{StaticResource PillRadio}" GroupName="MainNavGroup" Margin="4,0,0,0" Padding="14,7">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                            <TextBlock Text="Settings &amp; Keys" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+                </WrapPanel>
+            </Border>
+        </Border>
 
-$btnSearch = New-Object Windows.Forms.Button
-$btnSearch.Text = 'Search'
-$btnSearch.Font = $fontUiBold
-$btnSearch.Size = New-Object Drawing.Size(92, 30)
-$btnSearch.Margin = New-Object Windows.Forms.Padding(0, 1, 10, 2)
-$btnSearch.FlatStyle = 'Flat'
-$btnSearch.Cursor = 'Hand'
-$pnlFilter.Controls.Add($btnSearch)
+        <!-- MAIN WORKSPACE -->
+        <Grid Grid.Row="2" Margin="20,8,20,12">
 
-$btnPrevPage = New-Object Windows.Forms.Button
-$btnPrevPage.Text = '< Prev'
-$btnPrevPage.Size = New-Object Drawing.Size(68, 30)
-$btnPrevPage.Margin = New-Object Windows.Forms.Padding(0, 1, 4, 2)
-$btnPrevPage.FlatStyle = 'Flat'
-$btnPrevPage.Cursor = 'Hand'
-$btnPrevPage.Enabled = $false
-$pnlFilter.Controls.Add($btnPrevPage)
+            <!-- VIEW 1: DISCOVER GALLERY -->
+            <Grid x:Name="viewDiscover" Visibility="Visible">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
 
-$lblPage = New-Object Windows.Forms.Label
-$lblPage.Text = 'Page 1'
-$lblPage.Size = New-Object Drawing.Size(56, 24)
-$lblPage.Margin = New-Object Windows.Forms.Padding(0, 4, 4, 2)
-$lblPage.TextAlign = 'MiddleCenter'
-$pnlFilter.Controls.Add($lblPage)
+                <Border Grid.Row="0" Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,10">
+                    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="Category:" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="cmbCategory" Style="{StaticResource ModernComboBox}" Width="150" Margin="0,2,12,2"/>
 
-$btnNextPage = New-Object Windows.Forms.Button
-$btnNextPage.Text = 'Next >'
-$btnNextPage.Size = New-Object Drawing.Size(68, 30)
-$btnNextPage.Margin = New-Object Windows.Forms.Padding(0, 1, 0, 2)
-$btnNextPage.FlatStyle = 'Flat'
-$btnNextPage.Cursor = 'Hand'
-$pnlFilter.Controls.Add($btnNextPage)
+                        <TextBlock Text="Type:" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="cmbItemType" Style="{StaticResource ModernComboBox}" Width="105" Margin="0,2,12,2"/>
 
-$splitDiscover = New-Object Windows.Forms.SplitContainer
-$splitDiscover.Dock = 'Fill'
-$splitDiscover.Orientation = 'Vertical'
-$splitDiscover.SplitterDistance = 780
-$splitDiscover.SplitterWidth = 6
-$viewDiscover.Controls.Add($splitDiscover)
-$splitDiscover.BringToFront()
+                        <TextBlock Text="Sort:" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="cmbSort" Style="{StaticResource ModernComboBox}" Width="150" Margin="0,2,14,2"/>
 
-$dgvGallery = New-Object Windows.Forms.DataGridView
-$dgvGallery.Dock = 'Fill'
-$dgvGallery.ReadOnly = $true
-$dgvGallery.AllowUserToAddRows = $false
-$dgvGallery.AllowUserToDeleteRows = $false
-$dgvGallery.AllowUserToResizeRows = $false
-$dgvGallery.RowHeadersVisible = $false
-$dgvGallery.SelectionMode = 'FullRowSelect'
-$dgvGallery.MultiSelect = $false
-$dgvGallery.AutoSizeColumnsMode = 'Fill'
-$dgvGallery.BorderStyle = 'None'
-$dgvGallery.CellBorderStyle = 'SingleHorizontal'
-$dgvGallery.EnableHeadersVisualStyles = $false
-$dgvGallery.ColumnHeadersHeight = 34
-$dgvGallery.RowTemplate.Height = 30
-$splitDiscover.Panel1.Controls.Add($dgvGallery)
+                        <TextBox x:Name="txtSearch" Style="{StaticResource ModernTextBox}" Width="245" Tag="Search packages, tags, descriptions..." Margin="0,2,8,2"/>
+                        <Button x:Name="btnSearch" Content="Search" Style="{StaticResource PrimaryButton}" Width="88" Margin="0,2,14,2"/>
 
-$pnlDetails = New-Object Windows.Forms.Panel
-$pnlDetails.Dock = 'Fill'
-$pnlDetails.Padding = New-Object Windows.Forms.Padding(14)
-$splitDiscover.Panel2.Controls.Add($pnlDetails)
+                        <Button x:Name="btnPrevPage" Content="&lt; Prev" Style="{StaticResource SecondaryButton}" Width="72" IsEnabled="False" Margin="0,2,6,2"/>
+                        <TextBlock x:Name="lblPage" Text="Page 1" Width="54" TextAlignment="Center" VerticalAlignment="Center" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" Margin="0,2,6,2"/>
+                        <Button x:Name="btnNextPage" Content="Next &gt;" Style="{StaticResource SecondaryButton}" Width="72" Margin="0,2,0,2"/>
+                    </WrapPanel>
+                </Border>
 
-$lblDetTitle = New-Object Windows.Forms.Label
-$lblDetTitle.Text = 'Select a package to view details'
-$lblDetTitle.Font = $fontSubHeader
-$lblDetTitle.Dock = 'Top'
-$lblDetTitle.Height = 30
-$lblDetTitle.Padding = New-Object Windows.Forms.Padding(0, 0, 0, 6)
-$pnlDetails.Controls.Add($lblDetTitle)
+                <Grid Grid.Row="1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.55*" MinWidth="360"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="1*" MinWidth="340"/>
+                    </Grid.ColumnDefinitions>
 
-$lblDetMeta = New-Object Windows.Forms.Label
-$lblDetMeta.Text = ''
-$lblDetMeta.Dock = 'Top'
-$lblDetMeta.Height = 72
-$lblDetMeta.Padding = New-Object Windows.Forms.Padding(0, 0, 0, 10)
-$pnlDetails.Controls.Add($lblDetMeta)
-$lblDetMeta.BringToFront()
+                    <Border Grid.Column="0" Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="10" Padding="4" ClipToBounds="True">
+                        <DataGrid x:Name="dgvGallery">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Package Name" Binding="{Binding Id}" Width="2.4*"/>
+                                <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="0.85*"/>
+                                <DataGridTextColumn Header="Version" Binding="{Binding Version}" Width="1.0*"/>
+                                <DataGridTextColumn Header="Author" Binding="{Binding Authors}" Width="1.3*"/>
+                                <DataGridTextColumn Header="Downloads" Binding="{Binding Downloads, StringFormat={}{0:N0}}" SortMemberPath="Downloads" Width="1.0*"/>
+                                <DataGridTextColumn Header="Published" Binding="{Binding Published}" Width="1.0*"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
 
-function Update-GalleryDetailsLayout {
-    if ($null -eq $pnlDetails -or $pnlDetails.IsDisposed) { return }
-    $panelW = if ($pnlDetails.ClientSize.Width -gt 40) { $pnlDetails.ClientSize.Width } else { 440 }
-    $availW = [Math]::Max(140, $panelW - $pnlDetails.Padding.Horizontal - 4)
-    $flags  = [System.Windows.Forms.TextFormatFlags]::WordBreak
+                    <GridSplitter Grid.Column="1" Width="10" HorizontalAlignment="Stretch" Background="Transparent" Cursor="SizeWE"/>
 
-    $titleText = if ([string]::IsNullOrEmpty($lblDetTitle.Text)) { ' ' } else { $lblDetTitle.Text }
-    $titleSize = [System.Windows.Forms.TextRenderer]::MeasureText($titleText, $lblDetTitle.Font, (New-Object Drawing.Size($availW, 0)), $flags)
-    $lblDetTitle.Height = [Math]::Min(72, [Math]::Max(30, $titleSize.Height + 10))
+                    <Border Grid.Column="2" Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="10" Padding="16">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
 
-    $metaText = if ([string]::IsNullOrEmpty($lblDetMeta.Text)) { ' ' } else { $lblDetMeta.Text }
-    $metaSize = [System.Windows.Forms.TextRenderer]::MeasureText($metaText, $lblDetMeta.Font, (New-Object Drawing.Size($availW, 0)), $flags)
-    $lblDetMeta.Height = [Math]::Min(80, [Math]::Max(46, $metaSize.Height + 14))
+                            <TextBlock x:Name="lblDetTitle" Grid.Row="0" Text="Select a package to view details" FontSize="15.5" FontWeight="SemiBold" Foreground="{Binding TextBrush, Source={StaticResource Theme}}" TextWrapping="Wrap" Margin="0,0,0,5"/>
+                            <TextBlock x:Name="lblDetMeta" Grid.Row="1" Text="" FontSize="12" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                            <TextBox x:Name="txtDetBody" Grid.Row="2" Style="{StaticResource ModernTextBox}" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" Padding="10" Background="{Binding LogBrush, Source={StaticResource Theme}}"/>
+
+                            <WrapPanel Grid.Row="3" Orientation="Horizontal" Margin="0,12,0,0">
+                                <Button x:Name="btnInstallPkg" Content="Install to PC" Style="{StaticResource PrimaryButton}" IsEnabled="False" Margin="0,3,8,3"/>
+                                <Button x:Name="btnDownloadPkg" Content="Download / Save" Style="{StaticResource SecondaryButton}" IsEnabled="False" Margin="0,3,8,3"/>
+                                <Button x:Name="btnViewCode" Content="Inspect Code" Style="{StaticResource SecondaryButton}" IsEnabled="False" Margin="0,3,8,3"/>
+                                <Button x:Name="btnTranslate" Content="Translate" Style="{StaticResource SecondaryButton}" IsEnabled="False" Margin="0,3,8,3" ToolTip="Translate package description and release notes (auto-detects source language)"/>
+                                <ComboBox x:Name="cmbTargetLang" Style="{StaticResource ModernComboBox}" Width="134" IsEnabled="False" Margin="0,3,0,3"/>
+                            </WrapPanel>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <!-- VIEW 2: MY GALLERY & LOCAL -->
+            <Grid x:Name="viewMyScripts" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <Border Grid.Row="0" HorizontalAlignment="Left" Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="8" Padding="4" Margin="0,0,0,10">
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton x:Name="rbSubPublished" Content="My Published Gallery Packages" Style="{StaticResource PillRadio}" GroupName="MySubGroup" IsChecked="True"/>
+                        <RadioButton x:Name="rbSubLocal" Content="Installed on This PC (Scripts &amp; Modules)" Style="{StaticResource PillRadio}" GroupName="MySubGroup" Margin="4,0,0,0"/>
+                    </StackPanel>
+                </Border>
+
+                <Grid x:Name="subViewPublished" Grid.Row="1" Visibility="Visible">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <Border Grid.Row="0" Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,10">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="Publisher Username:" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <TextBox x:Name="txtPubUser" Style="{StaticResource ModernTextBox}" Width="190" Tag="PSGallery handle" Margin="0,2,8,2"/>
+                            <Button x:Name="btnRefreshPub" Content="Load My Packages" Style="{StaticResource PrimaryButton}" Margin="0,2,8,2"/>
+                            <Button x:Name="btnPubDownload" Content="Download Copy" Style="{StaticResource SecondaryButton}" Margin="0,2,8,2"/>
+                            <Button x:Name="btnPubInspect" Content="Inspect Code" Style="{StaticResource SecondaryButton}" Margin="0,2,8,2"/>
+                            <Button x:Name="btnPubOpenWeb" Content="Manage on Web" Style="{StaticResource SecondaryButton}" Margin="0,2,8,2"/>
+                            <Button x:Name="btnPubUnlist" Content="Unlist Version (API Key)" Style="{StaticResource DangerButton}" Margin="0,2,0,2"/>
+                        </WrapPanel>
+                    </Border>
+
+                    <Border Grid.Row="1" Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="10" Padding="4" ClipToBounds="True">
+                        <DataGrid x:Name="dgvPublished">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Package Name" Binding="{Binding Id}" Width="2.2*"/>
+                                <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="0.85*"/>
+                                <DataGridTextColumn Header="Latest Version" Binding="{Binding Version}" Width="1.1*"/>
+                                <DataGridTextColumn Header="Total Downloads" Binding="{Binding Downloads, StringFormat={}{0:N0}}" SortMemberPath="Downloads" Width="1.2*"/>
+                                <DataGridTextColumn Header="Last Published" Binding="{Binding Published}" Width="1.1*"/>
+                                <DataGridTextColumn Header="Tags" Binding="{Binding Tags}" Width="2.1*"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
+                </Grid>
+
+                <Grid x:Name="subViewLocal" Grid.Row="1" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <Border Grid.Row="0" Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,10">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="btnScanLocal" Content="Refresh Installed" Style="{StaticResource PrimaryButton}" Margin="0,2,8,2"/>
+                            <Button x:Name="btnCheckUpdates" Content="Check Gallery Updates" Style="{StaticResource SecondaryButton}" Margin="0,2,8,2"/>
+                            <Button x:Name="btnUpdateLocal" Content="Update Selected" Style="{StaticResource SecondaryButton}" Margin="0,2,8,2"/>
+                            <Button x:Name="btnUninstallLocal" Content="Uninstall Selected" Style="{StaticResource DangerButton}" Margin="0,2,8,2"/>
+                            <Button x:Name="btnOpenLocalFolder" Content="Open Folder" Style="{StaticResource SecondaryButton}" Margin="0,2,8,2"/>
+                            <Button x:Name="btnEditLocal" Content="Open in Editor" Style="{StaticResource SecondaryButton}" Margin="0,2,8,2"/>
+                            <Button x:Name="btnLocalShortcut" Content="Desktop Shortcut..." Style="{StaticResource SecondaryButton}" Margin="0,2,0,2" ToolTip="Create a Desktop shortcut (.lnk) for the selected local script"/>
+                        </WrapPanel>
+                    </Border>
+
+                    <Border Grid.Row="1" Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="10" Padding="4" ClipToBounds="True">
+                        <DataGrid x:Name="dgvLocal">
+                            <DataGrid.ContextMenu>
+                                <ContextMenu x:Name="ctxLocalMenu">
+                                    <MenuItem x:Name="mnuLocalShortcut" Header="Create Desktop Shortcut (.lnk)..." FontWeight="SemiBold"/>
+                                    <Separator/>
+                                    <MenuItem x:Name="mnuLocalEdit" Header="Open in Editor"/>
+                                    <MenuItem x:Name="mnuLocalFolder" Header="Open Folder"/>
+                                    <MenuItem x:Name="mnuLocalUpdate" Header="Update Selected"/>
+                                    <MenuItem x:Name="mnuLocalUninstall" Header="Uninstall Selected" Foreground="{Binding DangerBrush, Source={StaticResource Theme}}"/>
+                                </ContextMenu>
+                            </DataGrid.ContextMenu>
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="1.9*"/>
+                                <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="0.75*"/>
+                                <DataGridTextColumn Header="PS Ver" Binding="{Binding Edition}" Width="0.75*"/>
+                                <DataGridTextColumn Header="Installed" Binding="{Binding InstalledVersion}" Width="0.9*"/>
+                                <DataGridTextColumn Header="Gallery Latest" Binding="{Binding LatestVersion}" Width="1.0*"/>
+                                <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="1.2*"/>
+                                <DataGridTextColumn Header="Scope" Binding="{Binding Scope}" Width="0.95*"/>
+                                <DataGridTextColumn Header="Install Path" Binding="{Binding Location}" Width="1.8*"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <!-- VIEW 3: PUBLISH TO GALLERY -->
+            <Grid x:Name="viewPublish" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="695" MinWidth="540"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="*" MinWidth="280"/>
+                </Grid.ColumnDefinitions>
+
+                <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
+                    <StackPanel>
+                        <Border Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="10" Padding="16" Margin="0,0,0,10">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="108"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+
+                                <TextBlock Grid.Row="0" Grid.ColumnSpan="3" Text="Package Type, Recent History &amp; Repository" FontWeight="SemiBold" FontSize="13.5" Foreground="{Binding AccentBrush, Source={StaticResource Theme}}" Margin="0,0,0,12"/>
+
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="Package Type:" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,0,10"/>
+                                <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,0,0,10">
+                                    <RadioButton x:Name="rbPubScript" Content="Standalone Script (.ps1)" Style="{StaticResource ModernRadioButton}" IsChecked="True" Margin="0,0,20,0"/>
+                                    <RadioButton x:Name="rbPubModule" Content="Module Folder (.psd1 / .psm1)" Style="{StaticResource ModernRadioButton}"/>
+                                </StackPanel>
+
+                                <TextBlock Grid.Row="2" Grid.Column="0" Text="Recent:" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,0,10"/>
+                                <ComboBox x:Name="cmbPubRecent" Grid.Row="2" Grid.Column="1" Style="{StaticResource ModernComboBox}" Margin="0,0,8,10"/>
+                                <Button x:Name="btnPubClearRecent" Grid.Row="2" Grid.Column="2" Content="Clear" Style="{StaticResource SecondaryButton}" Width="76" Margin="0,0,0,10"/>
+
+                                <TextBlock x:Name="lblPubPath" Grid.Row="3" Grid.Column="0" Text="Script (.ps1):" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,0,10"/>
+                                <TextBox x:Name="txtPubPath" Grid.Row="3" Grid.Column="1" Style="{StaticResource ModernTextBox}" Tag="Path to .ps1 script or module folder" Margin="0,0,8,10"/>
+                                <Button x:Name="btnPubBrowse" Grid.Row="3" Grid.Column="2" Content="Browse..." Style="{StaticResource SecondaryButton}" Width="88" Margin="0,0,0,10"/>
+
+                                <TextBlock Grid.Row="4" Grid.Column="0" Text="Repository:" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center"/>
+                                <TextBox x:Name="txtPubRepo" Grid.Row="4" Grid.Column="1" Style="{StaticResource ModernTextBox}" Text="PSGallery" Width="170" HorizontalAlignment="Left"/>
+                                <TextBlock x:Name="lblPubVaultBadge" Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="11.5" FontWeight="SemiBold" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}"/>
+                            </Grid>
+                        </Border>
+
+                        <Border Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="10" Padding="16" Margin="0,0,0,10">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="108"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <TextBlock Grid.Row="0" Grid.ColumnSpan="2" Text="Package Metadata (PSScriptInfo for .ps1 / Manifest .psd1 for Modules)" FontWeight="SemiBold" FontSize="13.5" Foreground="{Binding AccentBrush, Source={StaticResource Theme}}" Margin="0,0,0,12"/>
+
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="Version *:" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,0,8"/>
+                                <Grid Grid.Row="1" Grid.Column="1" Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="78"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="txtPubVersion" Grid.Column="0" Style="{StaticResource ModernTextBox}" Text="1.0.0" Margin="0,0,6,0"/>
+                                    <Button x:Name="btnPubBumpMajor" Grid.Column="1" Content="Major" Style="{StaticResource SecondaryButton}" Padding="8,4" MinHeight="28" FontSize="11.5" Margin="0,0,4,0"/>
+                                    <Button x:Name="btnPubBumpMinor" Grid.Column="2" Content="Minor" Style="{StaticResource SecondaryButton}" Padding="8,4" MinHeight="28" FontSize="11.5" Margin="0,0,4,0"/>
+                                    <Button x:Name="btnPubBumpPatch" Grid.Column="3" Content="Patch" Style="{StaticResource SecondaryButton}" Padding="8,4" MinHeight="28" FontSize="11.5" Margin="0,0,12,0"/>
+                                    <TextBlock Grid.Column="4" Text="Author *:" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <TextBox x:Name="txtPubAuthor" Grid.Column="5" Style="{StaticResource ModernTextBox}" Margin="0,0,6,0"/>
+                                    <Button x:Name="btnPubSaveAuthor" Grid.Column="6" Content="Save" Style="{StaticResource SecondaryButton}" Padding="10,4" MinHeight="28" FontSize="11.5"/>
+                                </Grid>
+
+                                <TextBlock Grid.Row="2" Grid.Column="0" Text="Company:" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,0,8"/>
+                                <Grid Grid.Row="2" Grid.Column="1" Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="txtPubCompany" Grid.Column="0" Style="{StaticResource ModernTextBox}" Margin="0,0,12,0"/>
+                                    <TextBlock Grid.Column="1" Text="Copyright:" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <TextBox x:Name="txtPubCopyright" Grid.Column="2" Style="{StaticResource ModernTextBox}"/>
+                                </Grid>
+
+                                <TextBlock Grid.Row="3" Grid.Column="0" Text="Description *:" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Top" Margin="0,6,0,8"/>
+                                <TextBox x:Name="txtPubDesc" Grid.Row="3" Grid.Column="1" Style="{StaticResource ModernTextBox}" Height="64" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" Margin="0,0,0,8"/>
+
+                                <TextBlock Grid.Row="4" Grid.Column="0" Text="Tags:" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,0,8"/>
+                                <TextBox x:Name="txtPubTags" Grid.Row="4" Grid.Column="1" Style="{StaticResource ModernTextBox}" Text="PowerShell, Automation" Margin="0,0,0,8"/>
+
+                                <TextBlock Grid.Row="5" Grid.Column="0" Text="Project URI:" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,0,8"/>
+                                <TextBox x:Name="txtPubProjUri" Grid.Row="5" Grid.Column="1" Style="{StaticResource ModernTextBox}" Margin="0,0,0,8"/>
+
+                                <TextBlock Grid.Row="6" Grid.Column="0" Text="License URI:" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,0,8"/>
+                                <TextBox x:Name="txtPubLicUri" Grid.Row="6" Grid.Column="1" Style="{StaticResource ModernTextBox}" Margin="0,0,0,8"/>
+
+                                <TextBlock Grid.Row="7" Grid.Column="0" Text="Release Notes:" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Top" Margin="0,6,0,10"/>
+                                <TextBox x:Name="txtPubNotes" Grid.Row="7" Grid.Column="1" Style="{StaticResource ModernTextBox}" Height="56" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" Margin="0,0,0,10"/>
+
+                                <Grid Grid.Row="8" Grid.Column="0" Grid.ColumnSpan="2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <CheckBox x:Name="chkPubAutoMeta" Grid.Column="0" Style="{StaticResource ModernCheckBox}" Content="Auto-inject or update metadata (.ps1 / .psd1) before Validate or Publish" IsChecked="True"/>
+                                    <Button x:Name="btnPubSaveMeta" Grid.Column="1" Content="Save Metadata" Style="{StaticResource SecondaryButton}" Padding="12,5" MinHeight="28" FontSize="12"/>
+                                </Grid>
+                            </Grid>
+                        </Border>
+
+                        <WrapPanel Orientation="Horizontal" Margin="0,0,0,10">
+                            <Button x:Name="btnPubCheckLive" Content="Check Live Ver" Style="{StaticResource SecondaryButton}" Margin="0,3,8,3"/>
+                            <Button x:Name="btnPubValidate" Content="Validate" Style="{StaticResource SecondaryButton}" Width="92" Margin="0,3,8,3"/>
+                            <Button x:Name="btnPubRepairTls" Content="Repair TLS / Tools" Style="{StaticResource SecondaryButton}" Margin="0,3,8,3"/>
+                            <Button x:Name="btnPubCancel" Content="Cancel" Style="{StaticResource SecondaryButton}" IsEnabled="False" Width="76" Margin="0,3,8,3"/>
+                            <Button x:Name="btnPubPublish" Content="Publish to PSGallery" Style="{StaticResource PrimaryButton}" MinWidth="185" Margin="0,3,0,3"/>
+                        </WrapPanel>
+
+                        <Border Background="{Binding CardBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="8" Padding="14,10">
+                            <Grid>
+                                <TextBlock x:Name="lblPubLiveVer" Text="Live Gallery Version: Not checked" FontWeight="SemiBold" FontSize="12" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="lblPubUploadState" Text="Status: Idle" FontWeight="SemiBold" FontSize="12" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <GridSplitter Grid.Column="1" Width="12" HorizontalAlignment="Stretch" Background="Transparent" Cursor="SizeWE"/>
+
+                <Border Grid.Column="2" Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="10" Padding="16">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <Grid Grid.Row="0" Margin="0,0,0,10">
+                            <TextBlock Text="Publisher Output Log" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+                            <Button x:Name="btnPubClearLog" Content="Clear Log" Style="{StaticResource SecondaryButton}" Padding="12,4" MinHeight="28" FontSize="12" HorizontalAlignment="Right"/>
+                        </Grid>
+
+                        <TextBox x:Name="txtPubLog" Grid.Row="1" Style="{StaticResource ModernTextBox}" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" VerticalContentAlignment="Top" FontFamily="Consolas" FontSize="12" Background="{Binding LogBrush, Source={StaticResource Theme}}" Padding="10"/>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- VIEW 4: SETTINGS & DPAPI KEYS -->
+            <ScrollViewer x:Name="viewSettings" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <Border Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="10" MaxWidth="820" HorizontalAlignment="Left" VerticalAlignment="Top" Padding="24" Margin="2">
+                    <StackPanel Width="740">
+                        <TextBlock Text="Application Configuration, DPAPI Credentials &amp; Shortcuts" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,18"/>
+
+                        <TextBlock Text="PowerShell Gallery Username (shared across My Gallery &amp; Publisher):" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                        <TextBox x:Name="txtSetUser" Style="{StaticResource ModernTextBox}" Width="360" HorizontalAlignment="Left" Margin="0,0,0,16" Tag="e.g., waresoft"/>
+
+                        <TextBlock Text="PowerShell Gallery API Key (encrypted via Windows DPAPI CurrentUser):" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                            <Grid Width="360" Margin="0,0,8,0">
+                                <PasswordBox x:Name="pwdSetApiKey" Style="{StaticResource ModernPasswordBox}"/>
+                                <TextBox x:Name="txtSetApiKeyPlain" Style="{StaticResource ModernTextBox}" Visibility="Collapsed"/>
+                            </Grid>
+                            <Button x:Name="btnToggleApi" Content="Show" Style="{StaticResource SecondaryButton}" Width="70" Margin="0,0,8,0"/>
+                            <Button x:Name="btnClearApi" Content="Delete Key" Style="{StaticResource DangerButton}" Margin="0,0,8,0"/>
+                            <Button x:Name="btnOpenApiKeysPage" Content="PSGallery API Keys..." Style="{StaticResource SecondaryButton}"/>
+                        </StackPanel>
+                        <TextBlock x:Name="lblApiStatus" Text="" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" FontSize="12" Margin="0,0,0,16"/>
+
+                        <TextBlock Text="Default Download / Save Folder:" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                        <Grid Margin="0,0,0,16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="txtSetSavePath" Grid.Column="0" Style="{StaticResource ModernTextBox}" Margin="0,0,8,0"/>
+                            <Button x:Name="btnBrowseSave" Grid.Column="1" Content="Browse..." Style="{StaticResource SecondaryButton}" Width="96"/>
+                        </Grid>
+
+                        <TextBlock Text="Preferred Install Scope:" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                        <ComboBox x:Name="cmbSetScope" Style="{StaticResource ModernComboBox}" Width="360" HorizontalAlignment="Left" Margin="0,0,0,16"/>
+
+                        <Grid Margin="0,0,0,16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="16"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Default Company Name (for new packages):" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                <TextBox x:Name="txtSetDefaultCompany" Style="{StaticResource ModernTextBox}"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Default Copyright (for new packages):" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                                <TextBox x:Name="txtSetDefaultCopyright" Style="{StaticResource ModernTextBox}"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <CheckBox x:Name="chkAutoElevate" Style="{StaticResource ModernCheckBox}" Content="Auto-elevate via UAC on startup (fall back to Standard mode if UAC is declined)" Margin="0,4,0,16"/>
+
+                        <Border Background="{Binding CardBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="7" Padding="12" Margin="0,0,0,18">
+                            <TextBlock x:Name="lblPathsInfo" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" FontSize="11.5" TextWrapping="Wrap"/>
+                        </Border>
+
+                        <StackPanel Orientation="Horizontal">
+                            <Button x:Name="btnSaveSettings" Content="Save Configuration &amp; Encrypt API Key" Style="{StaticResource PrimaryButton}" MinWidth="260" Height="38" Margin="0,0,12,0"/>
+                            <Button x:Name="btnOpenShortcutTool" Content="Create Desktop Shortcut (.lnk)..." Style="{StaticResource SecondaryButton}" MinWidth="230" Height="38"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </ScrollViewer>
+        </Grid>
+
+        <!-- STATUS FOOTER -->
+        <Border Grid.Row="3" Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="0,1,0,0" Padding="20,8">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Ellipse x:Name="StatusDot" Grid.Column="0" Width="8" Height="8" Fill="#38BDF8" VerticalAlignment="Center" Margin="0,0,9,0"/>
+                <TextBlock x:Name="lblStatus" Grid.Column="1" Text="Ready." FontSize="12" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="lblUserBadge" Grid.Column="2" Text="" FontSize="12" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="16,0,0,0"/>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
+"@
+
+[xml]$xmlDoc = $mainXaml
+$nodeReader = New-Object System.Xml.XmlNodeReader($xmlDoc)
+$window = [System.Windows.Markup.XamlReader]::Load($nodeReader)
+$themeMgr = $window.Resources['Theme']
+
+foreach ($ctrlName in @(
+    'TxtHeaderSubtitle', 'TxtElevation', 'btnElevateNow', 'btnShortcutDlgTop', 'rbThemeAuto', 'rbThemeDark', 'rbThemeLight',
+    'rbNavDiscover', 'rbNavMyScripts', 'rbNavPublish', 'rbNavSettings',
+    'viewDiscover', 'cmbCategory', 'cmbItemType', 'cmbSort', 'txtSearch', 'btnSearch', 'btnPrevPage', 'lblPage', 'btnNextPage',
+    'dgvGallery', 'lblDetTitle', 'lblDetMeta', 'txtDetBody', 'btnInstallPkg', 'btnDownloadPkg', 'btnViewCode', 'btnTranslate', 'cmbTargetLang',
+    'viewMyScripts', 'rbSubPublished', 'rbSubLocal', 'subViewPublished', 'txtPubUser', 'btnRefreshPub', 'btnPubDownload', 'btnPubInspect', 'btnPubOpenWeb', 'btnPubUnlist', 'dgvPublished',
+    'subViewLocal', 'btnScanLocal', 'btnCheckUpdates', 'btnUpdateLocal', 'btnUninstallLocal', 'btnOpenLocalFolder', 'btnEditLocal', 'btnLocalShortcut', 'dgvLocal',
+    'ctxLocalMenu', 'mnuLocalShortcut', 'mnuLocalEdit', 'mnuLocalFolder', 'mnuLocalUpdate', 'mnuLocalUninstall',
+    'viewPublish', 'rbPubScript', 'rbPubModule', 'cmbPubRecent', 'btnPubClearRecent', 'lblPubPath', 'txtPubPath', 'btnPubBrowse', 'txtPubRepo', 'lblPubVaultBadge',
+    'txtPubVersion', 'btnPubBumpMajor', 'btnPubBumpMinor', 'btnPubBumpPatch', 'txtPubAuthor', 'btnPubSaveAuthor', 'txtPubCompany', 'txtPubCopyright',
+    'txtPubDesc', 'txtPubTags', 'txtPubProjUri', 'txtPubLicUri', 'txtPubNotes', 'chkPubAutoMeta', 'btnPubSaveMeta',
+    'btnPubCheckLive', 'btnPubValidate', 'btnPubRepairTls', 'btnPubCancel', 'btnPubPublish', 'lblPubLiveVer', 'lblPubUploadState', 'btnPubClearLog', 'txtPubLog',
+    'viewSettings', 'txtSetUser', 'pwdSetApiKey', 'txtSetApiKeyPlain', 'btnToggleApi', 'btnClearApi', 'btnOpenApiKeysPage', 'lblApiStatus',
+    'txtSetSavePath', 'btnBrowseSave', 'cmbSetScope', 'txtSetDefaultCompany', 'txtSetDefaultCopyright', 'chkAutoElevate', 'lblPathsInfo', 'btnSaveSettings', 'btnOpenShortcutTool',
+    'StatusDot', 'lblStatus', 'lblUserBadge'
+)) {
+    Set-Variable -Name $ctrlName -Value ($window.FindName($ctrlName)) -Scope Script
 }
 
-$pnlDetails.Add_SizeChanged({ Update-GalleryDetailsLayout })
 
-$pnlDetActions = New-Object Windows.Forms.FlowLayoutPanel
-$pnlDetActions.Dock = 'Bottom'
-$pnlDetActions.AutoSize = $true
-$pnlDetActions.AutoSizeMode = 'GrowAndShrink'
-$pnlDetActions.FlowDirection = 'LeftToRight'
-$pnlDetActions.WrapContents = $true
-$pnlDetActions.Padding = New-Object Windows.Forms.Padding(0, 8, 0, 4)
-$pnlDetails.Controls.Add($pnlDetActions)
+# ==============================================================================
+# 7. INITIALIZE CONTROLS, THEME SYNC & NAVIGATION HELPERS
+# ==============================================================================
+$window.Title = "PSGallery Manager v$($script:AppVersion)"
+$psVerStr = "$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)"
+$TxtHeaderSubtitle.Text = "Discover, Manage & Publish PowerShell Gallery Packages  -  v$($script:AppVersion) (PS $psVerStr $($PSVersionTable.PSEdition))"
 
-$btnInstallPkg = New-Object Windows.Forms.Button
-$btnInstallPkg.Text = 'Install to PC'
-$btnInstallPkg.Font = $fontUiBold
-$btnInstallPkg.Size = New-Object Drawing.Size(124, 34)
-$btnInstallPkg.FlatStyle = 'Flat'
-$btnInstallPkg.Cursor = 'Hand'
-$btnInstallPkg.Enabled = $false
-$pnlDetActions.Controls.Add($btnInstallPkg)
-
-$btnDownloadPkg = New-Object Windows.Forms.Button
-$btnDownloadPkg.Text = 'Download / Save'
-$btnDownloadPkg.Font = $fontUiBold
-$btnDownloadPkg.Size = New-Object Drawing.Size(134, 34)
-$btnDownloadPkg.FlatStyle = 'Flat'
-$btnDownloadPkg.Cursor = 'Hand'
-$btnDownloadPkg.Enabled = $false
-$pnlDetActions.Controls.Add($btnDownloadPkg)
-
-$btnViewCode = New-Object Windows.Forms.Button
-$btnViewCode.Text = 'Inspect Code'
-$btnViewCode.Size = New-Object Drawing.Size(112, 34)
-$btnViewCode.FlatStyle = 'Flat'
-$btnViewCode.Cursor = 'Hand'
-$btnViewCode.Enabled = $false
-$pnlDetActions.Controls.Add($btnViewCode)
-
-$btnTranslate = New-Object Windows.Forms.Button
-$btnTranslate.Text = 'Translate'
-$btnTranslate.Size = New-Object Drawing.Size(105, 34)
-$btnTranslate.FlatStyle = 'Flat'
-$btnTranslate.Cursor = 'Hand'
-$btnTranslate.Enabled = $false
-$toolTip.SetToolTip($btnTranslate, 'Translate package description and release notes (auto-detects source language)')
-$pnlDetActions.Controls.Add($btnTranslate)
-
-$cmbTargetLang = New-Object Windows.Forms.ComboBox
-$cmbTargetLang.DropDownStyle = 'DropDownList'
-$cmbTargetLang.Width = 118
-$cmbTargetLang.Font = $fontUi
-$cmbTargetLang.Margin = New-Object Windows.Forms.Padding(4, 6, 3, 3)
-$cmbTargetLang.Enabled = $false
-[void]$cmbTargetLang.Items.AddRange(@(
-    'English (en)',
-    'Spanish (es)',
-    'German (de)',
-    'French (fr)',
-    'Portuguese (pt)',
-    'Italian (it)',
-    'Dutch (nl)',
-    'Polish (pl)',
-    'Russian (ru)',
-    'Japanese (ja)',
-    'Korean (ko)',
-    'Chinese (zh-CN)'
-))
+foreach ($cat in $script:GalleryCategories) { [void]$cmbCategory.Items.Add($cat) }
+$cmbCategory.SelectedIndex = 0
+foreach ($tp in @('Scripts', 'All', 'Modules')) { [void]$cmbItemType.Items.Add($tp) }
+$cmbItemType.SelectedIndex = 0
+foreach ($st in @('Most Downloaded', 'Recently Updated', 'Name (A-Z)')) { [void]$cmbSort.Items.Add($st) }
+$cmbSort.SelectedIndex = 0
+foreach ($lg in @(
+    'English (en)', 'Spanish (es)', 'German (de)', 'French (fr)', 'Portuguese (pt)',
+    'Italian (it)', 'Dutch (nl)', 'Polish (pl)', 'Russian (ru)', 'Japanese (ja)',
+    'Korean (ko)', 'Chinese (zh-CN)'
+)) { [void]$cmbTargetLang.Items.Add($lg) }
 $cmbTargetLang.SelectedIndex = 0
-$toolTip.SetToolTip($cmbTargetLang, 'Target language for package description translation')
-$pnlDetActions.Controls.Add($cmbTargetLang)
-
-$txtDetBody = New-Object Windows.Forms.TextBox
-$txtDetBody.Multiline = $true
-$txtDetBody.ReadOnly = $true
-$txtDetBody.ScrollBars = 'Vertical'
-$txtDetBody.Dock = 'Fill'
-$txtDetBody.BorderStyle = 'FixedSingle'
-$pnlDetails.Controls.Add($txtDetBody)
-$txtDetBody.BringToFront()
-
-# ==============================================================================
-# VIEW 2: MY GALLERY & LOCAL SCRIPTS/MODULES
-# ==============================================================================
-$viewMyScripts = New-Object Windows.Forms.Panel
-$viewMyScripts.Dock = 'Fill'
-$viewMyScripts.Visible = $false
-$pnlMain.Controls.Add($viewMyScripts)
-
-$pnlMySubNav = New-Object Windows.Forms.FlowLayoutPanel
-$pnlMySubNav.Dock = 'Top'
-$pnlMySubNav.WrapContents = $true
-$pnlMySubNav.AutoSize = $true
-$pnlMySubNav.AutoSizeMode = 'GrowAndShrink'
-$pnlMySubNav.Padding = New-Object Windows.Forms.Padding(10, 7, 10, 7)
-$viewMyScripts.Controls.Add($pnlMySubNav)
-
-$btnSubPublished = New-Object Windows.Forms.Button
-$btnSubPublished.Text = 'My Published Gallery Packages'
-$btnSubPublished.Font = $fontUiBold
-$btnSubPublished.Size = New-Object Drawing.Size(230, 32)
-$btnSubPublished.Margin = New-Object Windows.Forms.Padding(0, 0, 8, 0)
-$btnSubPublished.FlatStyle = 'Flat'
-$btnSubPublished.Cursor = 'Hand'
-$pnlMySubNav.Controls.Add($btnSubPublished)
-
-$btnSubLocal = New-Object Windows.Forms.Button
-$btnSubLocal.Text = 'Installed on This PC (Scripts && Modules)'
-$btnSubLocal.Font = $fontUiBold
-$btnSubLocal.Size = New-Object Drawing.Size(275, 32)
-$btnSubLocal.Margin = New-Object Windows.Forms.Padding(0)
-$btnSubLocal.FlatStyle = 'Flat'
-$btnSubLocal.Cursor = 'Hand'
-$pnlMySubNav.Controls.Add($btnSubLocal)
-
-# --- Sub-view A: My Published PSGallery Items ---
-$subViewPublished = New-Object Windows.Forms.Panel
-$subViewPublished.Dock = 'Fill'
-$viewMyScripts.Controls.Add($subViewPublished)
-$subViewPublished.BringToFront()
-
-$pnlPubBar = New-Object Windows.Forms.FlowLayoutPanel
-$pnlPubBar.Dock = 'Top'
-$pnlPubBar.WrapContents = $true
-$pnlPubBar.AutoSize = $true
-$pnlPubBar.AutoSizeMode = 'GrowAndShrink'
-$pnlPubBar.Padding = New-Object Windows.Forms.Padding(10, 8, 10, 8)
-$subViewPublished.Controls.Add($pnlPubBar)
-
-$lblPubAccount = New-Object Windows.Forms.Label
-$lblPubAccount.Text = 'Publisher Username:'
-$lblPubAccount.AutoSize = $true
-$lblPubAccount.Margin = New-Object Windows.Forms.Padding(0, 7, 6, 3)
-$pnlPubBar.Controls.Add($lblPubAccount)
-
-$txtPubUser = New-Object Windows.Forms.TextBox
-$txtPubUser.Size = New-Object Drawing.Size(185, 26)
-$txtPubUser.Margin = New-Object Windows.Forms.Padding(0, 3, 8, 3)
-$txtPubUser.BorderStyle = 'FixedSingle'
-$txtPubUser.Text = $script:Config.Username
-$pnlPubBar.Controls.Add($txtPubUser)
-
-$btnRefreshPub = New-Object Windows.Forms.Button
-$btnRefreshPub.Text = 'Load My Packages'
-$btnRefreshPub.Font = $fontUiBold
-$btnRefreshPub.Size = New-Object Drawing.Size(140, 30)
-$btnRefreshPub.Margin = New-Object Windows.Forms.Padding(0, 1, 8, 2)
-$btnRefreshPub.FlatStyle = 'Flat'
-$btnRefreshPub.Cursor = 'Hand'
-$pnlPubBar.Controls.Add($btnRefreshPub)
-
-$btnPubDownload = New-Object Windows.Forms.Button
-$btnPubDownload.Text = 'Download Copy'
-$btnPubDownload.Size = New-Object Drawing.Size(120, 30)
-$btnPubDownload.Margin = New-Object Windows.Forms.Padding(0, 1, 8, 2)
-$btnPubDownload.FlatStyle = 'Flat'
-$btnPubDownload.Cursor = 'Hand'
-$pnlPubBar.Controls.Add($btnPubDownload)
-
-$btnPubInspect = New-Object Windows.Forms.Button
-$btnPubInspect.Text = 'Inspect Code'
-$btnPubInspect.Size = New-Object Drawing.Size(110, 30)
-$btnPubInspect.Margin = New-Object Windows.Forms.Padding(0, 1, 8, 2)
-$btnPubInspect.FlatStyle = 'Flat'
-$btnPubInspect.Cursor = 'Hand'
-$pnlPubBar.Controls.Add($btnPubInspect)
-
-$btnPubOpenWeb = New-Object Windows.Forms.Button
-$btnPubOpenWeb.Text = 'Manage on Web'
-$btnPubOpenWeb.Size = New-Object Drawing.Size(120, 30)
-$btnPubOpenWeb.Margin = New-Object Windows.Forms.Padding(0, 1, 8, 2)
-$btnPubOpenWeb.FlatStyle = 'Flat'
-$btnPubOpenWeb.Cursor = 'Hand'
-$pnlPubBar.Controls.Add($btnPubOpenWeb)
-
-$btnPubUnlist = New-Object Windows.Forms.Button
-$btnPubUnlist.Text = 'Unlist Version (API Key)'
-$btnPubUnlist.Size = New-Object Drawing.Size(165, 30)
-$btnPubUnlist.Margin = New-Object Windows.Forms.Padding(0, 1, 0, 2)
-$btnPubUnlist.FlatStyle = 'Flat'
-$btnPubUnlist.Cursor = 'Hand'
-$pnlPubBar.Controls.Add($btnPubUnlist)
-
-$dgvPublished = New-Object Windows.Forms.DataGridView
-$dgvPublished.Dock = 'Fill'
-$dgvPublished.ReadOnly = $true
-$dgvPublished.AllowUserToAddRows = $false
-$dgvPublished.AllowUserToDeleteRows = $false
-$dgvPublished.AllowUserToResizeRows = $false
-$dgvPublished.RowHeadersVisible = $false
-$dgvPublished.SelectionMode = 'FullRowSelect'
-$dgvPublished.MultiSelect = $false
-$dgvPublished.AutoSizeColumnsMode = 'Fill'
-$dgvPublished.BorderStyle = 'None'
-$dgvPublished.CellBorderStyle = 'SingleHorizontal'
-$dgvPublished.EnableHeadersVisualStyles = $false
-$dgvPublished.ColumnHeadersHeight = 34
-$dgvPublished.RowTemplate.Height = 30
-$subViewPublished.Controls.Add($dgvPublished)
-$dgvPublished.BringToFront()
-
-# --- Sub-view B: Local Installed Scripts & Modules ---
-$subViewLocal = New-Object Windows.Forms.Panel
-$subViewLocal.Dock = 'Fill'
-$subViewLocal.Visible = $false
-$viewMyScripts.Controls.Add($subViewLocal)
-
-$pnlLocalBar = New-Object Windows.Forms.FlowLayoutPanel
-$pnlLocalBar.Dock = 'Top'
-$pnlLocalBar.WrapContents = $true
-$pnlLocalBar.AutoSize = $true
-$pnlLocalBar.AutoSizeMode = 'GrowAndShrink'
-$pnlLocalBar.Padding = New-Object Windows.Forms.Padding(10, 8, 10, 8)
-$subViewLocal.Controls.Add($pnlLocalBar)
-
-$btnScanLocal = New-Object Windows.Forms.Button
-$btnScanLocal.Text = 'Refresh Installed'
-$btnScanLocal.Font = $fontUiBold
-$btnScanLocal.Size = New-Object Drawing.Size(140, 30)
-$btnScanLocal.Margin = New-Object Windows.Forms.Padding(0, 1, 8, 2)
-$btnScanLocal.FlatStyle = 'Flat'
-$btnScanLocal.Cursor = 'Hand'
-$pnlLocalBar.Controls.Add($btnScanLocal)
-
-$btnCheckUpdates = New-Object Windows.Forms.Button
-$btnCheckUpdates.Text = 'Check Gallery Updates'
-$btnCheckUpdates.Font = $fontUiBold
-$btnCheckUpdates.Size = New-Object Drawing.Size(175, 30)
-$btnCheckUpdates.Margin = New-Object Windows.Forms.Padding(0, 1, 8, 2)
-$btnCheckUpdates.FlatStyle = 'Flat'
-$btnCheckUpdates.Cursor = 'Hand'
-$pnlLocalBar.Controls.Add($btnCheckUpdates)
-
-$btnUpdateLocal = New-Object Windows.Forms.Button
-$btnUpdateLocal.Text = 'Update Selected'
-$btnUpdateLocal.Size = New-Object Drawing.Size(130, 30)
-$btnUpdateLocal.Margin = New-Object Windows.Forms.Padding(0, 1, 8, 2)
-$btnUpdateLocal.FlatStyle = 'Flat'
-$btnUpdateLocal.Cursor = 'Hand'
-$pnlLocalBar.Controls.Add($btnUpdateLocal)
-
-$btnUninstallLocal = New-Object Windows.Forms.Button
-$btnUninstallLocal.Text = 'Uninstall Selected'
-$btnUninstallLocal.Size = New-Object Drawing.Size(135, 30)
-$btnUninstallLocal.Margin = New-Object Windows.Forms.Padding(0, 1, 8, 2)
-$btnUninstallLocal.FlatStyle = 'Flat'
-$btnUninstallLocal.Cursor = 'Hand'
-$pnlLocalBar.Controls.Add($btnUninstallLocal)
-
-$btnOpenLocalFolder = New-Object Windows.Forms.Button
-$btnOpenLocalFolder.Text = 'Open Folder'
-$btnOpenLocalFolder.Size = New-Object Drawing.Size(110, 30)
-$btnOpenLocalFolder.Margin = New-Object Windows.Forms.Padding(0, 1, 8, 2)
-$btnOpenLocalFolder.FlatStyle = 'Flat'
-$btnOpenLocalFolder.Cursor = 'Hand'
-$pnlLocalBar.Controls.Add($btnOpenLocalFolder)
-
-$btnEditLocal = New-Object Windows.Forms.Button
-$btnEditLocal.Text = 'Open in Editor'
-$btnEditLocal.Size = New-Object Drawing.Size(120, 30)
-$btnEditLocal.Margin = New-Object Windows.Forms.Padding(0, 1, 8, 2)
-$btnEditLocal.FlatStyle = 'Flat'
-$btnEditLocal.Cursor = 'Hand'
-$pnlLocalBar.Controls.Add($btnEditLocal)
-
-$btnLocalShortcut = New-Object Windows.Forms.Button
-$btnLocalShortcut.Text = 'Desktop Shortcut...'
-$btnLocalShortcut.Size = New-Object Drawing.Size(145, 30)
-$btnLocalShortcut.Margin = New-Object Windows.Forms.Padding(0, 1, 0, 2)
-$btnLocalShortcut.FlatStyle = 'Flat'
-$btnLocalShortcut.Cursor = 'Hand'
-$toolTip.SetToolTip($btnLocalShortcut, 'Create a Desktop shortcut (.lnk) for the selected local script (or double-click / right-click a row)')
-$pnlLocalBar.Controls.Add($btnLocalShortcut)
-
-$ctxLocalMenu = New-Object System.Windows.Forms.ContextMenuStrip
-$mnuLocalShortcut = New-Object System.Windows.Forms.ToolStripMenuItem('Create Desktop Shortcut (.lnk)...')
-$mnuLocalShortcut.Font = $fontUiBold
-$mnuLocalEdit = New-Object System.Windows.Forms.ToolStripMenuItem('Open in Editor')
-$mnuLocalFolder = New-Object System.Windows.Forms.ToolStripMenuItem('Open Folder')
-$mnuLocalUpdate = New-Object System.Windows.Forms.ToolStripMenuItem('Update Selected')
-$mnuLocalUninstall = New-Object System.Windows.Forms.ToolStripMenuItem('Uninstall Selected')
-[void]$ctxLocalMenu.Items.AddRange(@(
-    $mnuLocalShortcut,
-    (New-Object System.Windows.Forms.ToolStripSeparator),
-    $mnuLocalEdit,
-    $mnuLocalFolder,
-    $mnuLocalUpdate,
-    $mnuLocalUninstall
-))
-
-$dgvLocal = New-Object Windows.Forms.DataGridView
-$dgvLocal.Dock = 'Fill'
-$dgvLocal.ReadOnly = $true
-$dgvLocal.AllowUserToAddRows = $false
-$dgvLocal.AllowUserToDeleteRows = $false
-$dgvLocal.AllowUserToResizeRows = $false
-$dgvLocal.RowHeadersVisible = $false
-$dgvLocal.SelectionMode = 'FullRowSelect'
-$dgvLocal.MultiSelect = $false
-$dgvLocal.AutoSizeColumnsMode = 'Fill'
-$dgvLocal.BorderStyle = 'None'
-$dgvLocal.CellBorderStyle = 'SingleHorizontal'
-$dgvLocal.EnableHeadersVisualStyles = $false
-$dgvLocal.ColumnHeadersHeight = 34
-$dgvLocal.RowTemplate.Height = 30
-$dgvLocal.ContextMenuStrip = $ctxLocalMenu
-$subViewLocal.Controls.Add($dgvLocal)
-$dgvLocal.BringToFront()
-
-# ==============================================================================
-# VIEW 3: PUBLISH TO POWERSHELL GALLERY (UNIFIED MODERN FLAT UI)
-# ==============================================================================
-$viewPublish = New-Object Windows.Forms.Panel
-$viewPublish.Dock = 'Fill'
-$viewPublish.Visible = $false
-$pnlMain.Controls.Add($viewPublish)
-
-$pnlPubLeft = New-Object Windows.Forms.Panel
-$pnlPubLeft.Dock = 'Left'
-$pnlPubLeft.Width = 684
-$pnlPubLeft.AutoScroll = $true
-$pnlPubLeft.Padding = New-Object Windows.Forms.Padding(12)
-$viewPublish.Controls.Add($pnlPubLeft)
-
-$pnlPubSpacer = New-Object Windows.Forms.Panel
-$pnlPubSpacer.Dock = 'Left'
-$pnlPubSpacer.Width = 10
-$viewPublish.Controls.Add($pnlPubSpacer)
-$pnlPubSpacer.BringToFront()
-
-$pnlPubRight = New-Object Windows.Forms.Panel
-$pnlPubRight.Dock = 'Fill'
-$pnlPubRight.Padding = New-Object Windows.Forms.Padding(14)
-$viewPublish.Controls.Add($pnlPubRight)
-$pnlPubRight.BringToFront()
-
-$grpPubTarget = New-Object Windows.Forms.GroupBox
-$grpPubTarget.Text = 'Package Type, Recent History && Repository'
-$grpPubTarget.Location = New-Object Drawing.Point(12, 10)
-$grpPubTarget.Size = New-Object Drawing.Size(656, 162)
-$pnlPubLeft.Controls.Add($grpPubTarget)
-
-$lblPubMode = New-Object Windows.Forms.Label
-$lblPubMode.Text = 'Package Type:'
-$lblPubMode.Location = New-Object Drawing.Point(16, 26)
-$lblPubMode.Size = New-Object Drawing.Size(98, 23)
-$grpPubTarget.Controls.Add($lblPubMode)
-
-$rbPubScript = New-Object Windows.Forms.RadioButton
-$rbPubScript.Text = 'Standalone Script (.ps1)'
-$rbPubScript.Checked = $true
-$rbPubScript.Location = New-Object Drawing.Point(120, 24)
-$rbPubScript.Size = New-Object Drawing.Size(190, 24)
-$grpPubTarget.Controls.Add($rbPubScript)
-
-$rbPubModule = New-Object Windows.Forms.RadioButton
-$rbPubModule.Text = 'Module Folder (.psd1 / .psm1)'
-$rbPubModule.Location = New-Object Drawing.Point(320, 24)
-$rbPubModule.Size = New-Object Drawing.Size(230, 24)
-$grpPubTarget.Controls.Add($rbPubModule)
-
-$lblPubRecent = New-Object Windows.Forms.Label
-$lblPubRecent.Text = 'Recent:'
-$lblPubRecent.Location = New-Object Drawing.Point(16, 58)
-$lblPubRecent.Size = New-Object Drawing.Size(98, 23)
-$grpPubTarget.Controls.Add($lblPubRecent)
-
-$cmbPubRecent = New-Object Windows.Forms.ComboBox
-$cmbPubRecent.DropDownStyle = 'DropDownList'
-$cmbPubRecent.DropDownWidth = 560
-$cmbPubRecent.Location = New-Object Drawing.Point(120, 55)
-$cmbPubRecent.Size = New-Object Drawing.Size(448, 25)
-$toolTip.SetToolTip($cmbPubRecent, 'Quickly switch between recently selected scripts and module folders')
-$grpPubTarget.Controls.Add($cmbPubRecent)
-
-$btnPubClearRecent = New-Object Windows.Forms.Button
-$btnPubClearRecent.Text = 'Clear'
-$btnPubClearRecent.Location = New-Object Drawing.Point(574, 54)
-$btnPubClearRecent.Size = New-Object Drawing.Size(66, 27)
-$btnPubClearRecent.FlatStyle = 'Flat'
-$btnPubClearRecent.Cursor = 'Hand'
-$grpPubTarget.Controls.Add($btnPubClearRecent)
-
-$lblPubPath = New-Object Windows.Forms.Label
-$lblPubPath.Text = 'Script (.ps1):'
-$lblPubPath.Location = New-Object Drawing.Point(16, 92)
-$lblPubPath.Size = New-Object Drawing.Size(98, 23)
-$grpPubTarget.Controls.Add($lblPubPath)
-
-$txtPubPath = New-Object Windows.Forms.TextBox
-$txtPubPath.Location = New-Object Drawing.Point(120, 89)
-$txtPubPath.Size = New-Object Drawing.Size(428, 25)
-$txtPubPath.BorderStyle = 'FixedSingle'
-$grpPubTarget.Controls.Add($txtPubPath)
-
-$btnPubBrowse = New-Object Windows.Forms.Button
-$btnPubBrowse.Text = 'Browse...'
-$btnPubBrowse.Location = New-Object Drawing.Point(554, 88)
-$btnPubBrowse.Size = New-Object Drawing.Size(86, 27)
-$btnPubBrowse.FlatStyle = 'Flat'
-$btnPubBrowse.Cursor = 'Hand'
-$grpPubTarget.Controls.Add($btnPubBrowse)
-
-$lblPubRepo = New-Object Windows.Forms.Label
-$lblPubRepo.Text = 'Repository:'
-$lblPubRepo.Location = New-Object Drawing.Point(16, 126)
-$lblPubRepo.Size = New-Object Drawing.Size(98, 23)
-$grpPubTarget.Controls.Add($lblPubRepo)
-
-$txtPubRepo = New-Object Windows.Forms.TextBox
-$txtPubRepo.Text = 'PSGallery'
-$txtPubRepo.Location = New-Object Drawing.Point(120, 123)
-$txtPubRepo.Size = New-Object Drawing.Size(165, 25)
-$txtPubRepo.BorderStyle = 'FixedSingle'
-$grpPubTarget.Controls.Add($txtPubRepo)
-
-$lblPubVaultBadge = New-Object Windows.Forms.Label
-$lblPubVaultBadge.TextAlign = 'MiddleRight'
-$lblPubVaultBadge.Font = $fontBadge
-$lblPubVaultBadge.Location = New-Object Drawing.Point(292, 126)
-$lblPubVaultBadge.Size = New-Object Drawing.Size(348, 22)
-$grpPubTarget.Controls.Add($lblPubVaultBadge)
-
-$grpPubMeta = New-Object Windows.Forms.GroupBox
-$grpPubMeta.Text = 'Package Metadata (PSScriptInfo for .ps1 / Manifest .psd1 for Modules)'
-$grpPubMeta.Location = New-Object Drawing.Point(12, 180)
-$grpPubMeta.Size = New-Object Drawing.Size(656, 344)
-$pnlPubLeft.Controls.Add($grpPubMeta)
-
-$lblPubVer = New-Object Windows.Forms.Label
-$lblPubVer.Text = 'Version *:'
-$lblPubVer.Location = New-Object Drawing.Point(16, 28)
-$lblPubVer.Size = New-Object Drawing.Size(98, 23)
-$grpPubMeta.Controls.Add($lblPubVer)
-
-$txtPubVersion = New-Object Windows.Forms.TextBox
-$txtPubVersion.Text = '1.0.0'
-$txtPubVersion.Location = New-Object Drawing.Point(120, 25)
-$txtPubVersion.Size = New-Object Drawing.Size(74, 25)
-$txtPubVersion.BorderStyle = 'FixedSingle'
-$grpPubMeta.Controls.Add($txtPubVersion)
-
-$btnPubBumpMajor = New-Object Windows.Forms.Button
-$btnPubBumpMajor.Text = 'Major'
-$btnPubBumpMajor.Font = $fontSmall
-$btnPubBumpMajor.Location = New-Object Drawing.Point(198, 24)
-$btnPubBumpMajor.Size = New-Object Drawing.Size(48, 26)
-$btnPubBumpMajor.FlatStyle = 'Flat'
-$btnPubBumpMajor.Cursor = 'Hand'
-$toolTip.SetToolTip($btnPubBumpMajor, 'Increment Major version (X.0.0)')
-$grpPubMeta.Controls.Add($btnPubBumpMajor)
-
-$btnPubBumpMinor = New-Object Windows.Forms.Button
-$btnPubBumpMinor.Text = 'Minor'
-$btnPubBumpMinor.Font = $fontSmall
-$btnPubBumpMinor.Location = New-Object Drawing.Point(248, 24)
-$btnPubBumpMinor.Size = New-Object Drawing.Size(48, 26)
-$btnPubBumpMinor.FlatStyle = 'Flat'
-$btnPubBumpMinor.Cursor = 'Hand'
-$toolTip.SetToolTip($btnPubBumpMinor, 'Increment Minor version (x.Y.0)')
-$grpPubMeta.Controls.Add($btnPubBumpMinor)
-
-$btnPubBumpPatch = New-Object Windows.Forms.Button
-$btnPubBumpPatch.Text = 'Patch'
-$btnPubBumpPatch.Font = $fontSmall
-$btnPubBumpPatch.Location = New-Object Drawing.Point(298, 24)
-$btnPubBumpPatch.Size = New-Object Drawing.Size(48, 26)
-$btnPubBumpPatch.FlatStyle = 'Flat'
-$btnPubBumpPatch.Cursor = 'Hand'
-$toolTip.SetToolTip($btnPubBumpPatch, 'Increment Patch version (x.y.Z)')
-$grpPubMeta.Controls.Add($btnPubBumpPatch)
-
-$lblPubAuthor = New-Object Windows.Forms.Label
-$lblPubAuthor.Text = 'Author *:'
-$lblPubAuthor.Location = New-Object Drawing.Point(356, 28)
-$lblPubAuthor.Size = New-Object Drawing.Size(68, 23)
-$grpPubMeta.Controls.Add($lblPubAuthor)
-
-$txtPubAuthor = New-Object Windows.Forms.TextBox
-$txtPubAuthor.Location = New-Object Drawing.Point(426, 25)
-$txtPubAuthor.Size = New-Object Drawing.Size(152, 25)
-$txtPubAuthor.BorderStyle = 'FixedSingle'
-$grpPubMeta.Controls.Add($txtPubAuthor)
-
-$btnPubSaveAuthor = New-Object Windows.Forms.Button
-$btnPubSaveAuthor.Text = 'Save'
-$btnPubSaveAuthor.Font = $fontSmall
-$btnPubSaveAuthor.Location = New-Object Drawing.Point(582, 24)
-$btnPubSaveAuthor.Size = New-Object Drawing.Size(58, 26)
-$btnPubSaveAuthor.FlatStyle = 'Flat'
-$btnPubSaveAuthor.Cursor = 'Hand'
-$toolTip.SetToolTip($btnPubSaveAuthor, 'Save username to shared config.json')
-$grpPubMeta.Controls.Add($btnPubSaveAuthor)
-
-$lblPubCompany = New-Object Windows.Forms.Label
-$lblPubCompany.Text = 'Company:'
-$lblPubCompany.Location = New-Object Drawing.Point(16, 62)
-$lblPubCompany.Size = New-Object Drawing.Size(98, 23)
-$grpPubMeta.Controls.Add($lblPubCompany)
-
-$txtPubCompany = New-Object Windows.Forms.TextBox
-$txtPubCompany.Location = New-Object Drawing.Point(120, 59)
-$txtPubCompany.Size = New-Object Drawing.Size(226, 25)
-$txtPubCompany.BorderStyle = 'FixedSingle'
-$grpPubMeta.Controls.Add($txtPubCompany)
-
-$lblPubCopyright = New-Object Windows.Forms.Label
-$lblPubCopyright.Text = 'Copyright:'
-$lblPubCopyright.Location = New-Object Drawing.Point(356, 62)
-$lblPubCopyright.Size = New-Object Drawing.Size(68, 23)
-$grpPubMeta.Controls.Add($lblPubCopyright)
-
-$txtPubCopyright = New-Object Windows.Forms.TextBox
-$txtPubCopyright.Location = New-Object Drawing.Point(426, 59)
-$txtPubCopyright.Size = New-Object Drawing.Size(214, 25)
-$txtPubCopyright.BorderStyle = 'FixedSingle'
-$grpPubMeta.Controls.Add($txtPubCopyright)
-
-$lblPubDesc = New-Object Windows.Forms.Label
-$lblPubDesc.Text = 'Description *:'
-$lblPubDesc.Location = New-Object Drawing.Point(16, 96)
-$lblPubDesc.Size = New-Object Drawing.Size(98, 23)
-$grpPubMeta.Controls.Add($lblPubDesc)
-
-$txtPubDesc = New-Object Windows.Forms.TextBox
-$txtPubDesc.Location = New-Object Drawing.Point(120, 93)
-$txtPubDesc.Size = New-Object Drawing.Size(520, 54)
-$txtPubDesc.Multiline = $true
-$txtPubDesc.ScrollBars = 'Vertical'
-$txtPubDesc.BorderStyle = 'FixedSingle'
-$grpPubMeta.Controls.Add($txtPubDesc)
-
-$lblPubTags = New-Object Windows.Forms.Label
-$lblPubTags.Text = 'Tags:'
-$lblPubTags.Location = New-Object Drawing.Point(16, 158)
-$lblPubTags.Size = New-Object Drawing.Size(98, 23)
-$grpPubMeta.Controls.Add($lblPubTags)
-
-$txtPubTags = New-Object Windows.Forms.TextBox
-$txtPubTags.Text = 'PowerShell, Automation'
-$txtPubTags.Location = New-Object Drawing.Point(120, 155)
-$txtPubTags.Size = New-Object Drawing.Size(520, 25)
-$txtPubTags.BorderStyle = 'FixedSingle'
-$grpPubMeta.Controls.Add($txtPubTags)
-
-$lblPubProjUri = New-Object Windows.Forms.Label
-$lblPubProjUri.Text = 'Project URI:'
-$lblPubProjUri.Location = New-Object Drawing.Point(16, 192)
-$lblPubProjUri.Size = New-Object Drawing.Size(98, 23)
-$grpPubMeta.Controls.Add($lblPubProjUri)
-
-$txtPubProjUri = New-Object Windows.Forms.TextBox
-$txtPubProjUri.Location = New-Object Drawing.Point(120, 190)
-$txtPubProjUri.Size = New-Object Drawing.Size(520, 25)
-$txtPubProjUri.BorderStyle = 'FixedSingle'
-$grpPubMeta.Controls.Add($txtPubProjUri)
-
-$lblPubLicUri = New-Object Windows.Forms.Label
-$lblPubLicUri.Text = 'License URI:'
-$lblPubLicUri.Location = New-Object Drawing.Point(16, 226)
-$lblPubLicUri.Size = New-Object Drawing.Size(98, 23)
-$grpPubMeta.Controls.Add($lblPubLicUri)
-
-$txtPubLicUri = New-Object Windows.Forms.TextBox
-$txtPubLicUri.Location = New-Object Drawing.Point(120, 224)
-$txtPubLicUri.Size = New-Object Drawing.Size(520, 25)
-$txtPubLicUri.BorderStyle = 'FixedSingle'
-$grpPubMeta.Controls.Add($txtPubLicUri)
-
-$lblPubNotes = New-Object Windows.Forms.Label
-$lblPubNotes.Text = 'Release Notes:'
-$lblPubNotes.Location = New-Object Drawing.Point(16, 260)
-$lblPubNotes.Size = New-Object Drawing.Size(98, 23)
-$grpPubMeta.Controls.Add($lblPubNotes)
-
-$txtPubNotes = New-Object Windows.Forms.TextBox
-$txtPubNotes.Location = New-Object Drawing.Point(120, 258)
-$txtPubNotes.Size = New-Object Drawing.Size(520, 44)
-$txtPubNotes.Multiline = $true
-$txtPubNotes.ScrollBars = 'Vertical'
-$txtPubNotes.BorderStyle = 'FixedSingle'
-$grpPubMeta.Controls.Add($txtPubNotes)
-
-$chkPubAutoMeta = New-Object Windows.Forms.CheckBox
-$chkPubAutoMeta.Text = 'Auto-inject or update metadata (.ps1 / .psd1) before Validate or Publish'
-$chkPubAutoMeta.Checked = $true
-$chkPubAutoMeta.Location = New-Object Drawing.Point(16, 311)
-$chkPubAutoMeta.Size = New-Object Drawing.Size(496, 22)
-$grpPubMeta.Controls.Add($chkPubAutoMeta)
-
-$btnPubSaveMeta = New-Object Windows.Forms.Button
-$btnPubSaveMeta.Text = 'Save Metadata'
-$btnPubSaveMeta.Font = $fontSmall
-$btnPubSaveMeta.Location = New-Object Drawing.Point(520, 308)
-$btnPubSaveMeta.Size = New-Object Drawing.Size(120, 26)
-$btnPubSaveMeta.FlatStyle = 'Flat'
-$btnPubSaveMeta.Cursor = 'Hand'
-$grpPubMeta.Controls.Add($btnPubSaveMeta)
-
-$btnPubCheckLive = New-Object Windows.Forms.Button
-$btnPubCheckLive.Text = 'Check Live Ver'
-$btnPubCheckLive.Location = New-Object Drawing.Point(12, 534)
-$btnPubCheckLive.Size = New-Object Drawing.Size(122, 36)
-$btnPubCheckLive.FlatStyle = 'Flat'
-$btnPubCheckLive.Cursor = 'Hand'
-$pnlPubLeft.Controls.Add($btnPubCheckLive)
-
-$btnPubValidate = New-Object Windows.Forms.Button
-$btnPubValidate.Text = 'Validate'
-$btnPubValidate.Location = New-Object Drawing.Point(140, 534)
-$btnPubValidate.Size = New-Object Drawing.Size(96, 36)
-$btnPubValidate.FlatStyle = 'Flat'
-$btnPubValidate.Cursor = 'Hand'
-$pnlPubLeft.Controls.Add($btnPubValidate)
-
-$btnPubRepairTls = New-Object Windows.Forms.Button
-$btnPubRepairTls.Text = 'Repair TLS / Tools'
-$btnPubRepairTls.Location = New-Object Drawing.Point(242, 534)
-$btnPubRepairTls.Size = New-Object Drawing.Size(136, 36)
-$btnPubRepairTls.FlatStyle = 'Flat'
-$btnPubRepairTls.Cursor = 'Hand'
-$pnlPubLeft.Controls.Add($btnPubRepairTls)
-
-$btnPubCancel = New-Object Windows.Forms.Button
-$btnPubCancel.Text = 'Cancel'
-$btnPubCancel.Enabled = $false
-$btnPubCancel.Location = New-Object Drawing.Point(384, 534)
-$btnPubCancel.Size = New-Object Drawing.Size(72, 36)
-$btnPubCancel.FlatStyle = 'Flat'
-$btnPubCancel.Cursor = 'Hand'
-$pnlPubLeft.Controls.Add($btnPubCancel)
-
-$btnPubPublish = New-Object Windows.Forms.Button
-$btnPubPublish.Text = 'Publish to PSGallery'
-$btnPubPublish.Font = $fontUiBold
-$btnPubPublish.Location = New-Object Drawing.Point(462, 534)
-$btnPubPublish.Size = New-Object Drawing.Size(206, 36)
-$btnPubPublish.FlatStyle = 'Flat'
-$btnPubPublish.Cursor = 'Hand'
-$pnlPubLeft.Controls.Add($btnPubPublish)
-
-$pnlPubStatusCard = New-Object Windows.Forms.Panel
-$pnlPubStatusCard.Location = New-Object Drawing.Point(12, 580)
-$pnlPubStatusCard.Size = New-Object Drawing.Size(656, 38)
-$pnlPubStatusCard.BorderStyle = 'FixedSingle'
-$pnlPubStatusCard.Padding = New-Object Windows.Forms.Padding(12, 7, 12, 7)
-$pnlPubLeft.Controls.Add($pnlPubStatusCard)
-
-$lblPubLiveVer = New-Object Windows.Forms.Label
-$lblPubLiveVer.Text = 'Live Gallery Version: Not checked'
-$lblPubLiveVer.Font = $fontBadge
-$lblPubLiveVer.Dock = 'Left'
-$lblPubLiveVer.Width = 340
-$lblPubLiveVer.TextAlign = 'MiddleLeft'
-$pnlPubStatusCard.Controls.Add($lblPubLiveVer)
-
-$lblPubUploadState = New-Object Windows.Forms.Label
-$lblPubUploadState.Text = 'Status: Idle'
-$lblPubUploadState.Font = $fontBadge
-$lblPubUploadState.Dock = 'Right'
-$lblPubUploadState.Width = 260
-$lblPubUploadState.TextAlign = 'MiddleRight'
-$pnlPubStatusCard.Controls.Add($lblPubUploadState)
-
-$pnlPubLogTop = New-Object Windows.Forms.Panel
-$pnlPubLogTop.Dock = 'Top'
-$pnlPubLogTop.Height = 36
-$pnlPubRight.Controls.Add($pnlPubLogTop)
-
-$lblPubLogTitle = New-Object Windows.Forms.Label
-$lblPubLogTitle.Text = 'Publisher Output Log'
-$lblPubLogTitle.Font = $fontSubHeader
-$lblPubLogTitle.Location = New-Object Drawing.Point(0, 5)
-$lblPubLogTitle.AutoSize = $true
-$pnlPubLogTop.Controls.Add($lblPubLogTitle)
-
-$btnPubClearLog = New-Object Windows.Forms.Button
-$btnPubClearLog.Text = 'Clear Log'
-$btnPubClearLog.Font = $fontSmall
-$btnPubClearLog.Dock = 'Right'
-$btnPubClearLog.Width = 84
-$btnPubClearLog.FlatStyle = 'Flat'
-$btnPubClearLog.Cursor = 'Hand'
-$pnlPubLogTop.Controls.Add($btnPubClearLog)
-
-$txtPubLog = New-Object Windows.Forms.TextBox
-$txtPubLog.Multiline = $true
-$txtPubLog.ReadOnly = $true
-$txtPubLog.ScrollBars = 'Both'
-$txtPubLog.WordWrap = $true
-$txtPubLog.Dock = 'Fill'
-$txtPubLog.Font = $fontMono
-$txtPubLog.BorderStyle = 'FixedSingle'
-$pnlPubRight.Controls.Add($txtPubLog)
-$txtPubLog.BringToFront()
-
-# ==============================================================================
-# VIEW 4: SETTINGS, DPAPI KEYS & DESKTOP SHORTCUT LAUNCHER
-# ==============================================================================
-$viewSettings = New-Object Windows.Forms.Panel
-$viewSettings.Dock = 'Fill'
-$viewSettings.Visible = $false
-$viewSettings.AutoScroll = $true
-$pnlMain.Controls.Add($viewSettings)
-
-$pnlSettingsCard = New-Object Windows.Forms.Panel
-$pnlSettingsCard.Location = New-Object Drawing.Point(20, 16)
-$pnlSettingsCard.Size = New-Object Drawing.Size(780, 635)
-$pnlSettingsCard.Padding = New-Object Windows.Forms.Padding(24)
-$viewSettings.Controls.Add($pnlSettingsCard)
-
-$lblSetHeader = New-Object Windows.Forms.Label
-$lblSetHeader.Text = 'Application Configuration, DPAPI Credentials && Shortcuts'
-$lblSetHeader.Font = $fontTitle
-$lblSetHeader.AutoSize = $true
-$lblSetHeader.Location = New-Object Drawing.Point(24, 20)
-$pnlSettingsCard.Controls.Add($lblSetHeader)
-
-$lblSetUser = New-Object Windows.Forms.Label
-$lblSetUser.Text = 'PowerShell Gallery Username (shared across My Gallery & Publisher):'
-$lblSetUser.Font = $fontUiBold
-$lblSetUser.AutoSize = $true
-$lblSetUser.Location = New-Object Drawing.Point(24, 70)
-$pnlSettingsCard.Controls.Add($lblSetUser)
-
-$txtSetUser = New-Object Windows.Forms.TextBox
-$txtSetUser.Location = New-Object Drawing.Point(24, 94)
-$txtSetUser.Size = New-Object Drawing.Size(340, 28)
-$txtSetUser.BorderStyle = 'FixedSingle'
-$txtSetUser.Text = $script:Config.Username
-$pnlSettingsCard.Controls.Add($txtSetUser)
-
-$lblSetApi = New-Object Windows.Forms.Label
-$lblSetApi.Text = 'PowerShell Gallery API Key (encrypted via Windows DPAPI CurrentUser):'
-$lblSetApi.Font = $fontUiBold
-$lblSetApi.AutoSize = $true
-$lblSetApi.Location = New-Object Drawing.Point(24, 142)
-$pnlSettingsCard.Controls.Add($lblSetApi)
-
-$txtSetApiKey = New-Object Windows.Forms.TextBox
-$txtSetApiKey.Location = New-Object Drawing.Point(24, 166)
-$txtSetApiKey.Size = New-Object Drawing.Size(380, 28)
-$txtSetApiKey.BorderStyle = 'FixedSingle'
-$txtSetApiKey.UseSystemPasswordChar = $true
-$txtSetApiKey.Text = (Get-ProtectedApiKey)
-$pnlSettingsCard.Controls.Add($txtSetApiKey)
-
-$btnToggleApi = New-Object Windows.Forms.Button
-$btnToggleApi.Text = 'Show'
-$btnToggleApi.Location = New-Object Drawing.Point(412, 165)
-$btnToggleApi.Size = New-Object Drawing.Size(62, 28)
-$btnToggleApi.FlatStyle = 'Flat'
-$btnToggleApi.Cursor = 'Hand'
-$pnlSettingsCard.Controls.Add($btnToggleApi)
-
-$btnClearApi = New-Object Windows.Forms.Button
-$btnClearApi.Text = 'Delete Key'
-$btnClearApi.Location = New-Object Drawing.Point(482, 165)
-$btnClearApi.Size = New-Object Drawing.Size(86, 28)
-$btnClearApi.FlatStyle = 'Flat'
-$btnClearApi.Cursor = 'Hand'
-$pnlSettingsCard.Controls.Add($btnClearApi)
-
-$btnOpenApiKeysPage = New-Object Windows.Forms.Button
-$btnOpenApiKeysPage.Text = 'PSGallery API Keys...'
-$btnOpenApiKeysPage.Location = New-Object Drawing.Point(576, 165)
-$btnOpenApiKeysPage.Size = New-Object Drawing.Size(155, 28)
-$btnOpenApiKeysPage.FlatStyle = 'Flat'
-$btnOpenApiKeysPage.Cursor = 'Hand'
-$toolTip.SetToolTip($btnOpenApiKeysPage, 'Open PowerShellGallery.com API Keys page to create a key with Push and Unlist permissions')
-$pnlSettingsCard.Controls.Add($btnOpenApiKeysPage)
-
-$lblApiStatus = New-Object Windows.Forms.Label
-$lblApiStatus.AutoSize = $true
-$lblApiStatus.Location = New-Object Drawing.Point(24, 200)
-$pnlSettingsCard.Controls.Add($lblApiStatus)
-
-$lblSetSavePath = New-Object Windows.Forms.Label
-$lblSetSavePath.Text = 'Default Download / Save Folder:'
-$lblSetSavePath.Font = $fontUiBold
-$lblSetSavePath.AutoSize = $true
-$lblSetSavePath.Location = New-Object Drawing.Point(24, 238)
-$pnlSettingsCard.Controls.Add($lblSetSavePath)
-
-$txtSetSavePath = New-Object Windows.Forms.TextBox
-$txtSetSavePath.Location = New-Object Drawing.Point(24, 262)
-$txtSetSavePath.Size = New-Object Drawing.Size(520, 28)
-$txtSetSavePath.BorderStyle = 'FixedSingle'
-$txtSetSavePath.Text = $script:Config.DefaultSavePath
-$pnlSettingsCard.Controls.Add($txtSetSavePath)
-
-$btnBrowseSave = New-Object Windows.Forms.Button
-$btnBrowseSave.Text = 'Browse...'
-$btnBrowseSave.Location = New-Object Drawing.Point(552, 261)
-$btnBrowseSave.Size = New-Object Drawing.Size(95, 28)
-$btnBrowseSave.FlatStyle = 'Flat'
-$btnBrowseSave.Cursor = 'Hand'
-$pnlSettingsCard.Controls.Add($btnBrowseSave)
-
-$lblSetScope = New-Object Windows.Forms.Label
-$lblSetScope.Text = 'Preferred Install Scope:'
-$lblSetScope.Font = $fontUiBold
-$lblSetScope.AutoSize = $true
-$lblSetScope.Location = New-Object Drawing.Point(24, 310)
-$pnlSettingsCard.Controls.Add($lblSetScope)
-
-$cmbSetScope = New-Object Windows.Forms.ComboBox
-$cmbSetScope.DropDownStyle = 'DropDownList'
-$cmbSetScope.Location = New-Object Drawing.Point(24, 334)
-$cmbSetScope.Size = New-Object Drawing.Size(340, 28)
-[void]$cmbSetScope.Items.AddRange(@('Auto', 'AllUsers', 'CurrentUser'))
+foreach ($sc in @('Auto', 'AllUsers', 'CurrentUser')) { [void]$cmbSetScope.Items.Add($sc) }
 $cmbSetScope.SelectedItem = if ($script:Config.PreferredScope -in @('Auto', 'AllUsers', 'CurrentUser')) { $script:Config.PreferredScope } else { 'Auto' }
-$pnlSettingsCard.Controls.Add($cmbSetScope)
 
-$lblSetDefaultCompany = New-Object Windows.Forms.Label
-$lblSetDefaultCompany.Text = 'Default Company Name (for new packages):'
-$lblSetDefaultCompany.Font = $fontUiBold
-$lblSetDefaultCompany.AutoSize = $true
-$lblSetDefaultCompany.Location = New-Object Drawing.Point(24, 378)
-$pnlSettingsCard.Controls.Add($lblSetDefaultCompany)
+$TxtElevation.Text = if ($script:IsAdmin) { 'Administrator' } else { 'Standard User' }
+$btnElevateNow.Visibility = if ($script:IsAdmin) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
 
-$txtSetDefaultCompany = New-Object Windows.Forms.TextBox
-$txtSetDefaultCompany.Location = New-Object Drawing.Point(24, 402)
-$txtSetDefaultCompany.Size = New-Object Drawing.Size(295, 28)
-$txtSetDefaultCompany.BorderStyle = 'FixedSingle'
-$txtSetDefaultCompany.Text = $script:Config.PubDefaultCompany
-$pnlSettingsCard.Controls.Add($txtSetDefaultCompany)
+switch ($script:Config.ThemeMode) {
+    'Dark'  { $rbThemeDark.IsChecked  = $true }
+    'Light' { $rbThemeLight.IsChecked = $true }
+    default { $rbThemeAuto.IsChecked  = $true }
+}
 
-$lblSetDefaultCopyright = New-Object Windows.Forms.Label
-$lblSetDefaultCopyright.Text = 'Default Copyright (for new packages):'
-$lblSetDefaultCopyright.Font = $fontUiBold
-$lblSetDefaultCopyright.AutoSize = $true
-$lblSetDefaultCopyright.Location = New-Object Drawing.Point(335, 378)
-$pnlSettingsCard.Controls.Add($lblSetDefaultCopyright)
-
-$txtSetDefaultCopyright = New-Object Windows.Forms.TextBox
-$txtSetDefaultCopyright.Location = New-Object Drawing.Point(335, 402)
-$txtSetDefaultCopyright.Size = New-Object Drawing.Size(312, 28)
-$txtSetDefaultCopyright.BorderStyle = 'FixedSingle'
+$txtPubUser.Text             = $script:Config.Username
+$txtSetUser.Text             = $script:Config.Username
+$pwdSetApiKey.Password       = (Get-ProtectedApiKey)
+$txtSetSavePath.Text         = $script:Config.DefaultSavePath
+$txtSetDefaultCompany.Text   = $script:Config.PubDefaultCompany
 $txtSetDefaultCopyright.Text = $script:Config.PubDefaultCopyright
-$pnlSettingsCard.Controls.Add($txtSetDefaultCopyright)
+$chkAutoElevate.IsChecked    = [bool]$script:Config.AutoElevate
+$lblPathsInfo.Text           = "Config File: $script:ConfigPath`nDPAPI Key File: $script:ApiKeyPath"
 
-$chkAutoElevate = New-Object Windows.Forms.CheckBox
-$chkAutoElevate.Text = 'Auto-elevate via UAC on startup (fall back to Standard mode if UAC is declined)'
-$chkAutoElevate.AutoSize = $true
-$chkAutoElevate.Location = New-Object Drawing.Point(24, 448)
-$chkAutoElevate.Checked = [bool]$script:Config.AutoElevate
-$pnlSettingsCard.Controls.Add($chkAutoElevate)
+$script:CurrentPage             = 0
+$script:CurrentGalleryResults   = @()
+$script:CurrentPublishedResults = @()
+$script:CurrentLocalResults     = @()
+$script:ActiveMainTab           = 'Discover'
+$script:ActiveMySubTab          = 'Published'
+$script:PublishJob              = $null
 
-$lblPathsInfo = New-Object Windows.Forms.Label
-$lblPathsInfo.Text = "Config File: $script:ConfigPath`nDPAPI Key File: $script:ApiKeyPath"
-$lblPathsInfo.AutoSize = $true
-$lblPathsInfo.Location = New-Object Drawing.Point(24, 486)
-$pnlSettingsCard.Controls.Add($lblPathsInfo)
+function Get-SettingsApiKeyValue {
+    if ($txtSetApiKeyPlain.Visibility -eq [System.Windows.Visibility]::Visible) { return $txtSetApiKeyPlain.Text }
+    return $pwdSetApiKey.Password
+}
 
-$btnSaveSettings = New-Object Windows.Forms.Button
-$btnSaveSettings.Text = 'Save Configuration && Encrypt API Key'
-$btnSaveSettings.Font = $fontUiBold
-$btnSaveSettings.Location = New-Object Drawing.Point(24, 546)
-$btnSaveSettings.Size = New-Object Drawing.Size(280, 38)
-$btnSaveSettings.FlatStyle = 'Flat'
-$btnSaveSettings.Cursor = 'Hand'
-$pnlSettingsCard.Controls.Add($btnSaveSettings)
+function Set-Status {
+    param(
+        [Parameter(Mandatory)][string]$Message,
+        [ValidateSet('Info', 'Success', 'Error')][string]$Level = 'Info'
+    )
+    $lblStatus.Text = $Message
+    $hex = switch ($Level) { 'Success' { '#22C55E' } 'Error' { '#EF4444' } default { '#38BDF8' } }
+    $brush = New-Object System.Windows.Media.SolidColorBrush(([System.Windows.Media.ColorConverter]::ConvertFromString($hex)))
+    $brush.Freeze()
+    $StatusDot.Fill = $brush
+}
 
-$btnOpenShortcutTool = New-Object Windows.Forms.Button
-$btnOpenShortcutTool.Text = 'Create Desktop Shortcut (.lnk)...'
-$btnOpenShortcutTool.Font = $fontUiBold
-$btnOpenShortcutTool.Location = New-Object Drawing.Point(318, 546)
-$btnOpenShortcutTool.Size = New-Object Drawing.Size(250, 38)
-$btnOpenShortcutTool.FlatStyle = 'Flat'
-$btnOpenShortcutTool.Cursor = 'Hand'
-$pnlSettingsCard.Controls.Add($btnOpenShortcutTool)
+function Update-HeaderStatusBadges {
+    $userDisplay = if ([string]::IsNullOrWhiteSpace($script:Config.Username)) { 'User: (Not Set)' } else { "User: $($script:Config.Username)" }
+    $hasKey      = (Test-Path -LiteralPath $script:ApiKeyPath)
+    $keyDisplay  = if ($hasKey) { 'DPAPI Key: Saved' } else { 'DPAPI Key: None' }
+    $lblUserBadge.Text = "$userDisplay  |  $keyDisplay"
+
+    if ($hasKey) {
+        $lblApiStatus.Text     = 'Status: Encrypted API key is saved on disk via Windows DPAPI.'
+        $lblPubVaultBadge.Text = 'DPAPI Vault: Encrypted key active'
+    }
+    else {
+        $lblApiStatus.Text     = 'Status: No API key stored on disk.'
+        $lblPubVaultBadge.Text = 'DPAPI Vault: No saved key (set in Settings)'
+    }
+}
+
+function Apply-Theme {
+    $useDark = Resolve-UseDarkMode -Mode $script:Config.ThemeMode
+    $themeMgr.Configure($useDark, $script:IsAdmin)
+    $hwnd = (New-Object System.Windows.Interop.WindowInteropHelper($window)).Handle
+    if ($hwnd -ne [IntPtr]::Zero) {
+        [PSGalSuite.NativeMethods]::ApplyWindowChromeAttributes($hwnd, $useDark)
+    }
+    Update-HeaderStatusBadges
+}
+
+function Switch-MainTab {
+    param([ValidateSet('Discover', 'MyScripts', 'Publish', 'Settings')][string]$TabName)
+    $script:ActiveMainTab = $TabName
+    $viewDiscover.Visibility  = if ($TabName -eq 'Discover')  { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    $viewMyScripts.Visibility = if ($TabName -eq 'MyScripts') { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    $viewPublish.Visibility   = if ($TabName -eq 'Publish')   { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    $viewSettings.Visibility  = if ($TabName -eq 'Settings')  { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    switch ($TabName) {
+        'Discover'  { $rbNavDiscover.IsChecked  = $true }
+        'MyScripts' { $rbNavMyScripts.IsChecked = $true }
+        'Publish'   { $rbNavPublish.IsChecked   = $true }
+        'Settings'  { $rbNavSettings.IsChecked  = $true }
+    }
+}
+
+function Switch-MySubTab {
+    param([ValidateSet('Published', 'Local')][string]$SubName)
+    $script:ActiveMySubTab = $SubName
+    $subViewPublished.Visibility = if ($SubName -eq 'Published') { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    $subViewLocal.Visibility     = if ($SubName -eq 'Local')     { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    if ($SubName -eq 'Published') { $rbSubPublished.IsChecked = $true } else { $rbSubLocal.IsChecked = $true }
+}
 
 # ==============================================================================
-# 9. DESKTOP SHORTCUT CREATOR MODAL DIALOG
+# 8. VISUAL ICON GRID PICKER & DESKTOP SHORTCUT CREATOR (FLUENT WPF)
 # ==============================================================================
+function Show-IconPickerDialog {
+    param(
+        [Parameter(Mandatory)][System.Windows.Window]$OwnerWindow,
+        [string]$InitialIconSpec = ''
+    )
+
+    $useDark = Resolve-UseDarkMode -Mode $script:Config.ThemeMode
+    $pickerXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:pm="clr-namespace:PSGalSuite;assembly=$themeAsm"
+        Title="Visual Icon Picker" Width="780" Height="560" MinWidth="660" MinHeight="440"
+        WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" SnapsToDevicePixels="True">
+    <Window.Resources>
+        <pm:ThemeManager x:Key="Theme"/>
+        <Style TargetType="{x:Type ScrollBar}">
+            <Setter Property="Width" Value="8"/><Setter Property="MinWidth" Value="8"/><Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="{x:Type ScrollBar}"><Grid Background="Transparent" Margin="1,2"><Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="{x:Type Thumb}"><Border Background="{Binding ScrollThumbBrush, Source={StaticResource Theme}}" CornerRadius="4"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></Grid></ControlTemplate></Setter.Value></Setter>
+        </Style>
+        <Style x:Key="PPrimaryBtn" TargetType="Button">
+            <Setter Property="Background" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/><Setter Property="Foreground" Value="{Binding AccentTextBrush, Source={StaticResource Theme}}"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Padding" Value="16,8"/><Setter Property="Cursor" Value="Hand"/><Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter>
+            <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{Binding AccentHoverBrush, Source={StaticResource Theme}}"/></Trigger></Style.Triggers>
+        </Style>
+        <Style x:Key="PSecondaryBtn" TargetType="Button">
+            <Setter Property="Background" Value="{Binding CardBrush, Source={StaticResource Theme}}"/><Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/><Setter Property="BorderBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="11,6"/><Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter>
+            <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{Binding CardHoverBrush, Source={StaticResource Theme}}"/></Trigger></Style.Triggers>
+        </Style>
+        <Style x:Key="PTextBox" TargetType="TextBox">
+            <Setter Property="Background" Value="{Binding InputBrush, Source={StaticResource Theme}}"/><Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/><Setter Property="CaretBrush" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/><Setter Property="BorderBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="10,6"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox"><Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7"><ScrollViewer x:Name="PART_ContentHost" Margin="2,0" VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter>
+        </Style>
+    </Window.Resources>
+    <Window.Background><Binding Path="BgBrush" Source="{StaticResource Theme}"/></Window.Background>
+    <Window.Foreground><Binding Path="TextBrush" Source="{StaticResource Theme}"/></Window.Foreground>
+    <Grid Margin="18">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Grid Grid.Row="0" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBox x:Name="TxtIconFile" Grid.Column="0" Style="{StaticResource PTextBox}" Margin="0,0,8,0"/>
+            <Button x:Name="BtnBrowseLib" Grid.Column="1" Content="Browse .exe / .dll / .ico..." Style="{StaticResource PSecondaryBtn}"/>
+        </Grid>
+        <Grid Grid.Row="1" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="150"/></Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="Presets:" FontSize="12" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <Button x:Name="BtnPresetImageres" Content="imageres.dll" Style="{StaticResource PSecondaryBtn}" FontSize="11.5" Margin="0,0,6,0"/>
+                <Button x:Name="BtnPresetShell32" Content="shell32.dll" Style="{StaticResource PSecondaryBtn}" FontSize="11.5" Margin="0,0,6,0"/>
+                <Button x:Name="BtnPresetDdores" Content="ddores.dll" Style="{StaticResource PSecondaryBtn}" FontSize="11.5" Margin="0,0,6,0"/>
+                <Button x:Name="BtnPresetPifmgr" Content="pifmgr.dll" Style="{StaticResource PSecondaryBtn}" FontSize="11.5"/>
+            </StackPanel>
+            <TextBox x:Name="TxtIndexFilter" Grid.Column="1" Style="{StaticResource PTextBox}" ToolTip="Filter by icon index (e.g. 15)"/>
+        </Grid>
+        <Border Grid.Row="2" Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="10" Padding="6">
+            <ListBox x:Name="LstIcons" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.ItemsPanel><ItemsPanelTemplate><WrapPanel IsItemsHost="True" Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="Background" Value="{Binding CardBrush, Source={StaticResource Theme}}"/><Setter Property="BorderBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="5"/>
+                        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8" Width="78" Height="78" Cursor="Hand"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter>
+                        <Style.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{Binding CardHoverBrush, Source={StaticResource Theme}}"/></Trigger>
+                            <Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="{Binding SelectedBgBrush, Source={StaticResource Theme}}"/><Setter Property="BorderBrush" Value="{Binding SelectedBdBrush, Source={StaticResource Theme}}"/></Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Image Source="{Binding Image}" Width="36" Height="36" RenderOptions.BitmapScalingMode="HighQuality" Margin="0,2,0,5"/>
+                            <TextBlock Text="{Binding Label}" FontSize="11" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Border>
+        <Grid Grid.Row="3" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="TxtPickerStatus" Grid.Column="0" Text="Select an icon tile..." FontSize="12" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center"/>
+            <Button x:Name="BtnPickerCancel" Grid.Column="1" Content="Cancel" Style="{StaticResource PSecondaryBtn}" Margin="0,0,8,0"/>
+            <Button x:Name="BtnPickerUse" Grid.Column="2" Content="Use Selected Icon" Style="{StaticResource PPrimaryBtn}"/>
+        </Grid>
+    </Grid>
+</Window>
+"@
+
+    [xml]$pxml = $pickerXaml
+    $pickerWin = [System.Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader($pxml)))
+    $pickerWin.Owner = $OwnerWindow
+    $pickerWin.Resources['Theme'].Configure($useDark, $script:IsAdmin)
+
+    $pickerWin.Add_SourceInitialized({
+        $phwnd = (New-Object System.Windows.Interop.WindowInteropHelper($pickerWin)).Handle
+        if ($phwnd -ne [IntPtr]::Zero) { [PSGalSuite.NativeMethods]::ApplyWindowChromeAttributes($phwnd, $useDark) }
+    })
+
+    $txtIconFile       = $pickerWin.FindName('TxtIconFile')
+    $btnBrowseLib      = $pickerWin.FindName('BtnBrowseLib')
+    $btnPresetImageres = $pickerWin.FindName('BtnPresetImageres')
+    $btnPresetShell32  = $pickerWin.FindName('BtnPresetShell32')
+    $btnPresetDdores   = $pickerWin.FindName('BtnPresetDdores')
+    $btnPresetPifmgr   = $pickerWin.FindName('BtnPresetPifmgr')
+    $txtIndexFilter    = $pickerWin.FindName('TxtIndexFilter')
+    $lstIcons          = $pickerWin.FindName('LstIcons')
+    $txtPickerStatus   = $pickerWin.FindName('TxtPickerStatus')
+    $btnPickerCancel   = $pickerWin.FindName('BtnPickerCancel')
+    $btnPickerUse      = $pickerWin.FindName('BtnPickerUse')
+
+    $script:PickerAllTiles = @()
+    $script:PickerResult   = $null
+
+    $loadLib = {
+        param([string]$LibPath, [int]$SelectIdx = 0)
+        $cleanPath = [Environment]::ExpandEnvironmentVariables($LibPath.Trim().Trim('"'))
+        if (-not (Test-Path -LiteralPath $cleanPath -PathType Leaf)) {
+            $txtPickerStatus.Text = "File not found: $cleanPath"
+            $lstIcons.ItemsSource = @()
+            return
+        }
+        $txtIconFile.Text = $cleanPath
+        $total = [PSGalSuite.NativeMethods]::GetEmbeddedIconCount($cleanPath)
+        if ($total -le 0) {
+            $single = [PSGalSuite.NativeMethods]::ExtractIndexedIcon($cleanPath, 0, 48)
+            if ($single) {
+                $script:PickerAllTiles = @([PSCustomObject]@{ Index = 0; Label = '#0'; Image = $single })
+                $lstIcons.ItemsSource = $script:PickerAllTiles
+                $lstIcons.SelectedIndex = 0
+                $txtPickerStatus.Text = "Loaded icon from $(Split-Path -Path $cleanPath -Leaf)"
+            }
+            else {
+                $txtPickerStatus.Text = 'No embedded icons found in this file.'
+                $lstIcons.ItemsSource = @()
+            }
+            return
+        }
+        $limit = [Math]::Min($total, 450)
+        $tiles = New-Object 'System.Collections.Generic.List[PSObject]'
+        for ($i = 0; $i -lt $limit; $i++) {
+            $bmp = [PSGalSuite.NativeMethods]::ExtractIndexedIcon($cleanPath, $i, 48)
+            if ($bmp) { $tiles.Add([PSCustomObject]@{ Index = $i; Label = "#$i"; Image = $bmp }) }
+        }
+        $script:PickerAllTiles = @($tiles)
+        $lstIcons.ItemsSource = $script:PickerAllTiles
+        $txtPickerStatus.Text = "Loaded $($script:PickerAllTiles.Count) of $total icons from $(Split-Path -Path $cleanPath -Leaf)"
+        $match = $script:PickerAllTiles | Where-Object { $_.Index -eq $SelectIdx } | Select-Object -First 1
+        if ($match) { $lstIcons.SelectedItem = $match; $lstIcons.ScrollIntoView($match) }
+    }
+
+    $txtIndexFilter.Add_TextChanged({
+        $q = $txtIndexFilter.Text.Trim()
+        if ([string]::IsNullOrWhiteSpace($q)) { $lstIcons.ItemsSource = $script:PickerAllTiles }
+        else { $lstIcons.ItemsSource = @($script:PickerAllTiles | Where-Object { $_.Label -like "*$q*" }) }
+    })
+
+    $btnPresetImageres.Add_Click({ & $loadLib "$env:WINDIR\System32\imageres.dll" 0 })
+    $btnPresetShell32.Add_Click({ & $loadLib "$env:WINDIR\System32\shell32.dll" 0 })
+    $btnPresetDdores.Add_Click({ & $loadLib "$env:WINDIR\System32\ddores.dll" 0 })
+    $btnPresetPifmgr.Add_Click({ & $loadLib "$env:WINDIR\System32\pifmgr.dll" 0 })
+
+    $btnBrowseLib.Add_Click({
+        $dlg = New-Object Microsoft.Win32.OpenFileDialog
+        $dlg.Title = 'Select Icon Library or Executable'
+        $dlg.Filter = 'Icon Sources (*.dll;*.exe;*.ico)|*.dll;*.exe;*.ico|All Files (*.*)|*.*'
+        if ($dlg.ShowDialog($pickerWin) -eq $true) { & $loadLib $dlg.FileName 0 }
+    })
+
+    $lstIcons.Add_SelectionChanged({
+        $sel = $lstIcons.SelectedItem
+        if ($sel) { $txtPickerStatus.Text = "Selected: $($txtIconFile.Text),$($sel.Index)" }
+    })
+    $lstIcons.Add_MouseDoubleClick({
+        $sel = $lstIcons.SelectedItem
+        if ($sel) { $script:PickerResult = "$($txtIconFile.Text),$($sel.Index)"; $pickerWin.DialogResult = $true; $pickerWin.Close() }
+    })
+    $btnPickerUse.Add_Click({
+        $sel = $lstIcons.SelectedItem
+        if ($sel) { $script:PickerResult = "$($txtIconFile.Text),$($sel.Index)"; $pickerWin.DialogResult = $true; $pickerWin.Close() }
+    })
+    $btnPickerCancel.Add_Click({ $pickerWin.DialogResult = $false; $pickerWin.Close() })
+
+    $startLib = "$env:WINDIR\System32\imageres.dll"; $startIdx = 0
+    if (-not [string]::IsNullOrWhiteSpace($InitialIconSpec)) {
+        $parts = $InitialIconSpec -split ','
+        $cand = [Environment]::ExpandEnvironmentVariables($parts[0].Trim().Trim('"'))
+        if (Test-Path -LiteralPath $cand -PathType Leaf) {
+            $startLib = $cand
+            if ($parts.Count -gt 1 -and ($parts[1].Trim() -match '^\d+$')) { $startIdx = [int]$parts[1].Trim() }
+        }
+    }
+    & $loadLib $startLib $startIdx
+    [void]$pickerWin.ShowDialog()
+    return $script:PickerResult
+}
+
 function Get-Pwsh7Info {
-    $exePath  = $null
-    $iconPath = $null
-
+    $exePath = $null; $iconPath = $null
     $candidates = New-Object System.Collections.Generic.List[string]
     foreach ($p in @(
-        (Join-Path -Path $env:ProgramFiles -ChildPath 'PowerShell\7\pwsh.exe'),
-        (Join-Path -Path ${env:ProgramFiles(x86)} -ChildPath 'PowerShell\7\pwsh.exe'),
-        (Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Microsoft\PowerShell\pwsh.exe'),
-        (Join-Path -Path $env:ProgramFiles -ChildPath 'PowerShell\7-preview\pwsh.exe'),
-        (Join-Path -Path $env:USERPROFILE -ChildPath '.dotnet\tools\pwsh.exe'),
-        (Join-Path -Path $env:USERPROFILE -ChildPath 'scoop\apps\powershell\current\pwsh.exe')
-    )) {
-        if (-not [string]::IsNullOrWhiteSpace($p)) { $candidates.Add($p) }
-    }
+        (Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'),
+        (Join-Path ${env:ProgramFiles(x86)} 'PowerShell\7\pwsh.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\PowerShell\pwsh.exe'),
+        (Join-Path $env:ProgramFiles 'PowerShell\7-preview\pwsh.exe'),
+        (Join-Path $env:USERPROFILE '.dotnet\tools\pwsh.exe'),
+        (Join-Path $env:USERPROFILE 'scoop\apps\powershell\current\pwsh.exe')
+    )) { if (-not [string]::IsNullOrWhiteSpace($p)) { $candidates.Add($p) } }
 
-    foreach ($regKey in @(
-        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\pwsh.exe',
-        'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\pwsh.exe'
-    )) {
-        try {
-            $regVal = (Get-ItemProperty -LiteralPath $regKey -ErrorAction SilentlyContinue).'(default)'
-            if (-not [string]::IsNullOrWhiteSpace($regVal)) { $candidates.Add($regVal.Trim('"')) }
-        } catch { }
+    foreach ($rk in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\pwsh.exe', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\pwsh.exe')) {
+        try { $rv = (Get-ItemProperty -LiteralPath $rk -ErrorAction SilentlyContinue).'(default)'; if (-not [string]::IsNullOrWhiteSpace($rv)) { $candidates.Add($rv.Trim('"')) } } catch { }
     }
-
     try {
         Get-ChildItem -Path 'HKLM:\SOFTWARE\Microsoft\PowerShellCore\InstalledVersions\*' -ErrorAction SilentlyContinue | ForEach-Object {
             $dir = (Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue).InstallLocation
-            if (-not [string]::IsNullOrWhiteSpace($dir)) {
-                $candidates.Add((Join-Path -Path $dir -ChildPath 'pwsh.exe'))
-            }
+            if (-not [string]::IsNullOrWhiteSpace($dir)) { $candidates.Add((Join-Path $dir 'pwsh.exe')) }
         }
     } catch { }
 
-    foreach ($candidate in $candidates) {
-        if (-not [string]::IsNullOrWhiteSpace($candidate) -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
-            $exePath  = $candidate
-            $iconPath = $candidate
-            break
-        }
+    foreach ($cand in $candidates) {
+        if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path -LiteralPath $cand -PathType Leaf)) { $exePath = $cand; $iconPath = $cand; break }
     }
 
     if ([string]::IsNullOrWhiteSpace($exePath)) {
         $cmd = Get-Command -Name 'pwsh.exe' -ErrorAction SilentlyContinue
-        if ($null -eq $cmd) {
-            $cmd = Get-Command -Name 'pwsh' -CommandType Application -ErrorAction SilentlyContinue
-        }
+        if ($null -eq $cmd) { $cmd = Get-Command -Name 'pwsh' -CommandType Application -ErrorAction SilentlyContinue }
         if ($null -ne $cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source)) {
             if ($cmd.Source -like '*\WindowsApps\*') {
                 $appx = Get-AppxPackage -Name 'Microsoft.PowerShell*' -ErrorAction SilentlyContinue | Select-Object -First 1
                 if ($null -ne $appx -and -not [string]::IsNullOrWhiteSpace($appx.InstallLocation)) {
                     $exePath = $cmd.Source
-                    $realBin = Join-Path -Path $appx.InstallLocation -ChildPath 'pwsh.exe'
+                    $realBin = Join-Path $appx.InstallLocation 'pwsh.exe'
                     $iconPath = if (Test-Path -LiteralPath $realBin -PathType Leaf) { $realBin } else { $cmd.Source }
                 }
             }
-            elseif (Test-Path -LiteralPath $cmd.Source -PathType Leaf) {
-                $exePath  = $cmd.Source
-                $iconPath = $cmd.Source
-            }
+            elseif (Test-Path -LiteralPath $cmd.Source -PathType Leaf) { $exePath = $cmd.Source; $iconPath = $cmd.Source }
         }
     }
 
     if ([string]::IsNullOrWhiteSpace($exePath)) { return $null }
-
-    return [PSCustomObject]@{
-        ExePath  = $exePath
-        IconPath = $iconPath
-    }
+    return [PSCustomObject]@{ ExePath = $exePath; IconPath = $iconPath }
 }
 
 function Show-DesktopShortcutDialog {
     param([string]$DefaultScriptPath = $PSCommandPath)
 
-    $p = Get-ThemePalette
-    $ps5ExePath  = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $useDark     = Resolve-UseDarkMode -Mode $script:Config.ThemeMode
+    $ps5ExePath  = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $ps5IconSpec = "$ps5ExePath,0"
-    $winShellDll = Join-Path -Path $env:SystemRoot -ChildPath 'System32\shell32.dll'
     $desktopPath = [Environment]::GetFolderPath('Desktop')
 
-    $scForm = New-Object System.Windows.Forms.Form
-    $scForm.SuspendLayout()
-    $scForm.AutoScaleDimensions = New-Object System.Drawing.SizeF(96, 96)
-    $scForm.AutoScaleMode       = [System.Windows.Forms.AutoScaleMode]::Dpi
-    $scForm.Font                = $fontUi
-    $scForm.Text                = 'PowerShell Desktop Shortcut Creator'
-    $scForm.Size                = New-Object System.Drawing.Size(610, 575)
-    $scForm.MinimumSize         = New-Object System.Drawing.Size(460, 380)
-    $scForm.StartPosition       = 'CenterParent'
-    $scForm.FormBorderStyle     = 'Sizable'
-    $scForm.MaximizeBox         = $false
-    $scForm.MinimizeBox         = $false
-    $scForm.BackColor           = $p.BgMain
-    $scForm.ForeColor           = $p.FgPrimary
+    $scXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:pm="clr-namespace:PSGalSuite;assembly=$themeAsm"
+        Title="PowerShell Desktop Shortcut Creator"
+        Width="650" Height="640" MinWidth="500" MinHeight="460"
+        WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" SnapsToDevicePixels="True">
+    <Window.Resources>
+        <pm:ThemeManager x:Key="Theme"/>
+        <Style TargetType="{x:Type ScrollBar}">
+            <Setter Property="Width" Value="8"/><Setter Property="MinWidth" Value="8"/><Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="{x:Type ScrollBar}"><Grid Background="Transparent" Margin="1,2"><Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="{x:Type Thumb}"><Border Background="{Binding ScrollThumbBrush, Source={StaticResource Theme}}" CornerRadius="4"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></Grid></ControlTemplate></Setter.Value></Setter>
+        </Style>
+        <Style x:Key="SPrimaryBtn" TargetType="Button">
+            <Setter Property="Background" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/><Setter Property="Foreground" Value="{Binding AccentTextBrush, Source={StaticResource Theme}}"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Padding" Value="15,7"/><Setter Property="MinHeight" Value="32"/><Setter Property="Cursor" Value="Hand"/><Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><ControlTemplate.Triggers><Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bd" Property="Opacity" Value="0.45"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+            <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{Binding AccentHoverBrush, Source={StaticResource Theme}}"/></Trigger></Style.Triggers>
+        </Style>
+        <Style x:Key="SSecondaryBtn" TargetType="Button">
+            <Setter Property="Background" Value="{Binding CardBrush, Source={StaticResource Theme}}"/><Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/><Setter Property="BorderBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="11,6"/><Setter Property="MinHeight" Value="32"/><Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><ControlTemplate.Triggers><Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bd" Property="Opacity" Value="0.45"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+            <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{Binding CardHoverBrush, Source={StaticResource Theme}}"/></Trigger></Style.Triggers>
+        </Style>
+        <Style x:Key="STextBox" TargetType="TextBox">
+            <Setter Property="Background" Value="{Binding InputBrush, Source={StaticResource Theme}}"/><Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/><Setter Property="CaretBrush" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/><Setter Property="BorderBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="9,6"/><Setter Property="MinHeight" Value="32"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox"><Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7"><ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/></Border></ControlTemplate></Setter.Value></Setter>
+        </Style>
+        <Style x:Key="SCheckBox" TargetType="CheckBox">
+            <Setter Property="Background" Value="{Binding InputBrush, Source={StaticResource Theme}}"/><Setter Property="BorderBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/><Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/><Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox"><StackPanel Orientation="Horizontal" VerticalAlignment="Center"><Border Width="18" Height="18" CornerRadius="5" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"><TextBlock x:Name="G" Text="&#xE73E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11" Foreground="{Binding AccentTextBrush, Source={StaticResource Theme}}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/></Border><ContentPresenter Margin="9,0,0,0" VerticalAlignment="Center"/></StackPanel><ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="G" Property="Visibility" Value="Visible"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+            <Style.Triggers><Trigger Property="IsChecked" Value="True"><Setter Property="Background" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/><Setter Property="BorderBrush" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/></Trigger><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger></Style.Triggers>
+        </Style>
+        <Style x:Key="SComboBox" TargetType="ComboBox">
+            <Setter Property="Background" Value="{Binding InputBrush, Source={StaticResource Theme}}"/><Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/><Setter Property="BorderBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/><Setter Property="MinHeight" Value="32"/><Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox"><Grid><ToggleButton Focusable="False" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}" ClickMode="Press"><ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border Background="{Binding InputBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="7"><TextBlock Text="&#xE70D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"/></Border></ControlTemplate></ToggleButton.Template></ToggleButton><ContentPresenter IsHitTestVisible="False" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" Margin="10,0,26,0" VerticalAlignment="Center" HorizontalAlignment="Left"/><Popup Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False"><Border Background="{Binding CardBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="7" Margin="0,4,0,0" MinWidth="{TemplateBinding ActualWidth}"><ScrollViewer MaxHeight="200"><ItemsPresenter/></ScrollViewer></Border></Popup></Grid></ControlTemplate></Setter.Value></Setter>
+        </Style>
+        <Style TargetType="ComboBoxItem">
+            <Setter Property="Padding" Value="10,7"/><Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem"><Border x:Name="Bd" Background="Transparent" Padding="{TemplateBinding Padding}" CornerRadius="5" Margin="3,2"><ContentPresenter/></Border><ControlTemplate.Triggers><Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Bd" Property="Background" Value="{Binding CardHoverBrush, Source={StaticResource Theme}}"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+        </Style>
+    </Window.Resources>
+    <Window.Background><Binding Path="BgBrush" Source="{StaticResource Theme}"/></Window.Background>
+    <Window.Foreground><Binding Path="TextBrush" Source="{StaticResource Theme}"/></Window.Foreground>
+    <Grid Margin="18">
+        <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Padding="0,0,4,0">
+            <StackPanel>
+                <TextBlock Text="PowerShell Script (.ps1):" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBox x:Name="scTxtScript" Grid.Column="0" Style="{StaticResource STextBox}" Margin="0,0,8,0"/>
+                    <Button x:Name="scBtnBrowse" Grid.Column="1" Content="Browse..." Style="{StaticResource SSecondaryBtn}" Width="92"/>
+                </Grid>
 
-    $scForm.Add_Load({
-        $wa   = [System.Windows.Forms.Screen]::FromControl($scForm).WorkingArea
-        $maxW = [Math]::Max(420, $wa.Width - 20)
-        $maxH = [Math]::Max(340, $wa.Height - 20)
+                <TextBlock Text="Desktop Shortcut Name:" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                <TextBox x:Name="scTxtName" Style="{StaticResource STextBox}" Margin="0,0,0,10"/>
 
-        $scForm.PerformLayout()
-        $availW = [Math]::Max(200, $scPnlScroll.ClientSize.Width - $scPnlScroll.Padding.Horizontal)
-        $scTlpMain.MaximumSize = New-Object System.Drawing.Size($availW, 0)
-        $scForm.PerformLayout()
+                <TextBlock Text="Shortcut Icon (.ico, .exe, .dll):" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                <Grid Margin="0,0,0,12">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Border Grid.Column="0" Width="44" Height="44" CornerRadius="8" Background="{Binding CardBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" Margin="0,0,10,0">
+                        <Image x:Name="scImgIcon" Width="32" Height="32" RenderOptions.BitmapScalingMode="HighQuality"/>
+                    </Border>
+                    <TextBox x:Name="scTxtIcon" Grid.Column="1" Style="{StaticResource STextBox}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="scBtnIconGrid" Content="Pick Icon Grid..." Style="{StaticResource SSecondaryBtn}" Margin="0,0,6,0"/>
+                        <Button x:Name="scBtnIconBrowse" Content="Browse..." Style="{StaticResource SSecondaryBtn}" Margin="0,0,6,0"/>
+                        <Button x:Name="scBtnResetIcon" Content="Reset" Style="{StaticResource SSecondaryBtn}"/>
+                    </StackPanel>
+                </Grid>
 
-        $needScrollH = $scTlpMain.Height + $scPnlScroll.Padding.Vertical
-        $overflow    = $needScrollH - $scPnlScroll.ClientSize.Height
-        $targetH     = if ($overflow -gt 0) { $scForm.Height + $overflow + 6 } else { $scForm.Height }
+                <Border Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="10" Padding="14" Margin="0,0,0,4">
+                    <StackPanel>
+                        <TextBlock Text="PowerShell Launch Options" FontWeight="SemiBold" FontSize="13.5" Foreground="{Binding AccentBrush, Source={StaticResource Theme}}" Margin="0,0,0,10"/>
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,10">
+                            <TextBlock Text="PowerShell Mode:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <ComboBox x:Name="scCmbMode" Style="{StaticResource SComboBox}" Width="230" Margin="0,0,12,0"/>
+                            <TextBlock x:Name="scLblModeStatus" Text="" VerticalAlignment="Center" FontSize="12"/>
+                        </WrapPanel>
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,8">
+                            <CheckBox x:Name="scChkRunAs" Style="{StaticResource SCheckBox}" Content="Run as Administrator (UAC prompt on launch)" Margin="0,2,18,2"/>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,0,2">
+                                <TextBlock Text="Window:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <ComboBox x:Name="scCmbWin" Style="{StaticResource SComboBox}" Width="118"/>
+                            </StackPanel>
+                        </WrapPanel>
+                        <CheckBox x:Name="scChkNoExit" Style="{StaticResource SCheckBox}" Content="Keep PowerShell window open after script finishes (-NoExit)" Margin="0,0,0,6"/>
+                        <CheckBox x:Name="scChkBypass" Style="{StaticResource SCheckBox}" Content="Bypass Execution Policy (-ExecutionPolicy Bypass)" IsChecked="True" Margin="0,0,0,10"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="Script Arguments (optional):" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <TextBox x:Name="scTxtArgs" Grid.Column="1" Style="{StaticResource STextBox}"/>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
 
-        $scForm.MinimumSize = New-Object System.Drawing.Size(
-            [Math]::Min($scForm.MinimumSize.Width, $maxW),
-            [Math]::Min($scForm.MinimumSize.Height, $maxH)
-        )
-        $scForm.Size = New-Object System.Drawing.Size(
-            [Math]::Min($scForm.Width, $maxW),
-            [Math]::Min($targetH, $maxH)
-        )
-    })
+        <StackPanel Grid.Row="1" Margin="0,10,0,12">
+            <TextBlock Text="Shortcut Target Command Preview:" FontSize="12" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" Margin="0,0,0,4"/>
+            <TextBox x:Name="scTxtPreview" Style="{StaticResource STextBox}" Height="64" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" FontFamily="Consolas" FontSize="11.5" Background="{Binding LogBrush, Source={StaticResource Theme}}" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}"/>
+        </StackPanel>
 
-    $scForm.Add_Shown({
-        if ($script:HasWin32) {
-            try { [PSGalWin32]::SetDarkTitleBar($scForm.Handle, $p.IsDark) } catch { }
-        }
-    })
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="scLblStatus" Grid.Column="0" Text="Ready to create Desktop shortcut." Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"/>
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button x:Name="scBtnCreate" Content="Create Shortcut" Style="{StaticResource SPrimaryBtn}" Width="136" Margin="0,0,8,0"/>
+                <Button x:Name="scBtnClose" Content="Close" Style="{StaticResource SSecondaryBtn}" Width="82"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>
+"@
 
-    # --- Zone 1 (Very Bottom): Status & Action Buttons ---
-    $scPnlBottom = New-Object System.Windows.Forms.TableLayoutPanel
-    $scPnlBottom.Dock = 'Bottom'
-    $scPnlBottom.AutoSize = $true
-    $scPnlBottom.AutoSizeMode = 'GrowAndShrink'
-    $scPnlBottom.ColumnCount = 2
-    $scPnlBottom.RowCount = 1
-    $scPnlBottom.Padding = New-Object System.Windows.Forms.Padding(16, 6, 16, 10)
-    $scPnlBottom.BackColor = $p.BgMain
-    [void]$scPnlBottom.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
-    [void]$scPnlBottom.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
-    [void]$scPnlBottom.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize)))
-    $scForm.Controls.Add($scPnlBottom)
+    [xml]$sxml = $scXaml
+    $scWin = [System.Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader($sxml)))
+    $scWin.Owner = $window
+    $scWin.Resources['Theme'].Configure($useDark, $script:IsAdmin)
 
-    $scLblStatus = New-Object System.Windows.Forms.Label
-    $scLblStatus.Text = 'Ready to create Desktop shortcut.'
-    $scLblStatus.Dock = 'Fill'
-    $scLblStatus.TextAlign = 'MiddleLeft'
-    $scLblStatus.ForeColor = $p.FgSecondary
-    $scLblStatus.Margin = New-Object System.Windows.Forms.Padding(0, 2, 8, 2)
-    $scPnlBottom.Controls.Add($scLblStatus, 0, 0)
+    $scTxtScript     = $scWin.FindName('scTxtScript')
+    $scBtnBrowse     = $scWin.FindName('scBtnBrowse')
+    $scTxtName       = $scWin.FindName('scTxtName')
+    $scImgIcon       = $scWin.FindName('scImgIcon')
+    $scTxtIcon       = $scWin.FindName('scTxtIcon')
+    $scBtnIconGrid   = $scWin.FindName('scBtnIconGrid')
+    $scBtnIconBrowse = $scWin.FindName('scBtnIconBrowse')
+    $scBtnResetIcon  = $scWin.FindName('scBtnResetIcon')
+    $scCmbMode       = $scWin.FindName('scCmbMode')
+    $scLblModeStatus = $scWin.FindName('scLblModeStatus')
+    $scChkRunAs      = $scWin.FindName('scChkRunAs')
+    $scCmbWin        = $scWin.FindName('scCmbWin')
+    $scChkNoExit     = $scWin.FindName('scChkNoExit')
+    $scChkBypass     = $scWin.FindName('scChkBypass')
+    $scTxtArgs       = $scWin.FindName('scTxtArgs')
+    $scTxtPreview    = $scWin.FindName('scTxtPreview')
+    $scLblStatus     = $scWin.FindName('scLblStatus')
+    $scBtnCreate     = $scWin.FindName('scBtnCreate')
+    $scBtnClose      = $scWin.FindName('scBtnClose')
 
-    $scFlpBottomBtns = New-Object System.Windows.Forms.FlowLayoutPanel
-    $scFlpBottomBtns.Dock = 'Right'
-    $scFlpBottomBtns.AutoSize = $true
-    $scFlpBottomBtns.AutoSizeMode = 'GrowAndShrink'
-    $scFlpBottomBtns.WrapContents = $false
-    $scFlpBottomBtns.Margin = New-Object System.Windows.Forms.Padding(0)
-    $scPnlBottom.Controls.Add($scFlpBottomBtns, 1, 0)
-
-    $scBtnCreate = New-Object System.Windows.Forms.Button
-    $scBtnCreate.Text = 'Create Shortcut'
-    $scBtnCreate.Size = New-Object System.Drawing.Size(124, 32)
-    $scBtnCreate.FlatStyle = 'Flat'
-    $scBtnCreate.Cursor = 'Hand'
-    $scBtnCreate.BackColor = $p.Accent
-    $scBtnCreate.ForeColor = [System.Drawing.Color]::White
-    $scBtnCreate.Font = $fontUiBold
-    $scBtnCreate.FlatAppearance.BorderSize = 0
-    $scBtnCreate.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
-    $scFlpBottomBtns.Controls.Add($scBtnCreate)
-
-    $scBtnClose = New-Object System.Windows.Forms.Button
-    $scBtnClose.Text = 'Close'
-    $scBtnClose.Size = New-Object System.Drawing.Size(76, 32)
-    $scBtnClose.FlatStyle = 'Flat'
-    $scBtnClose.Cursor = 'Hand'
-    $scBtnClose.BackColor = $p.BtnSecondary
-    $scBtnClose.ForeColor = $p.FgPrimary
-    $scBtnClose.FlatAppearance.BorderColor = $p.Border
-    $scBtnClose.Margin = New-Object System.Windows.Forms.Padding(0)
-    $scFlpBottomBtns.Controls.Add($scBtnClose)
-
-    # --- Zone 2 (Pinned Above Bottom Bar): Command Preview Scroll Box ---
-    $scPnlPreview = New-Object System.Windows.Forms.Panel
-    $scPnlPreview.Dock = 'Bottom'
-    $scPnlPreview.Height = 74
-    $scPnlPreview.Padding = New-Object System.Windows.Forms.Padding(16, 4, 16, 4)
-    $scPnlPreview.BackColor = $p.BgMain
-    $scForm.Controls.Add($scPnlPreview)
-
-    $scTxtPreview = New-Object System.Windows.Forms.TextBox
-    $scTxtPreview.Dock = 'Fill'
-    $scTxtPreview.Multiline = $true
-    $scTxtPreview.ReadOnly = $true
-    $scTxtPreview.ScrollBars = 'Vertical'
-    $scTxtPreview.BorderStyle = 'FixedSingle'
-    $scTxtPreview.Font = $fontMono
-    $scTxtPreview.BackColor = $p.BgLog
-    $scTxtPreview.ForeColor = $p.FgSecondary
-    $scPnlPreview.Controls.Add($scTxtPreview)
-
-    $scLblPreview = New-Object System.Windows.Forms.Label
-    $scLblPreview.Text = 'Shortcut Target Command Preview:'
-    $scLblPreview.Dock = 'Top'
-    $scLblPreview.AutoSize = $true
-    $scLblPreview.Padding = New-Object System.Windows.Forms.Padding(0, 0, 0, 3)
-    $scLblPreview.ForeColor = $p.FgPrimary
-    $scPnlPreview.Controls.Add($scLblPreview)
-    $scTxtPreview.BringToFront()
-
-    # --- Zone 3 (Scrollable Middle Body): Inputs & Launch Options ---
-    $scPnlScroll = New-Object System.Windows.Forms.Panel
-    $scPnlScroll.Dock = 'Fill'
-    $scPnlScroll.AutoScroll = $true
-    $scPnlScroll.Padding = New-Object System.Windows.Forms.Padding(16, 10, 16, 4)
-    $scPnlScroll.BackColor = $p.BgMain
-    $scForm.Controls.Add($scPnlScroll)
-
-    # Enforce exact dock order: Bottom at very bottom, Preview above it, Scroll filling the rest
-    $scPnlBottom.SendToBack()
-    $scPnlScroll.BringToFront()
-
-    $scTlpMain = New-Object System.Windows.Forms.TableLayoutPanel
-    $scTlpMain.Dock = 'Top'
-    $scTlpMain.AutoSize = $true
-    $scTlpMain.AutoSizeMode = 'GrowAndShrink'
-    $scTlpMain.ColumnCount = 1
-    $scTlpMain.BackColor = $p.BgMain
-    [void]$scTlpMain.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
-    $scPnlScroll.Controls.Add($scTlpMain)
-
-    $scPnlScroll.Add_SizeChanged({
-        $avail = [Math]::Max(200, $scPnlScroll.ClientSize.Width - $scPnlScroll.Padding.Horizontal)
-        $scTlpMain.MaximumSize = New-Object System.Drawing.Size($avail, 0)
-    })
-
-    # 1. Script File Row
-    $scLblScript = New-Object System.Windows.Forms.Label
-    $scLblScript.Text = 'PowerShell Script (.ps1):'
-    $scLblScript.AutoSize = $true
-    $scLblScript.ForeColor = $p.FgPrimary
-    $scLblScript.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 2)
-    $scTlpMain.Controls.Add($scLblScript)
-
-    $scTlpScript = New-Object System.Windows.Forms.TableLayoutPanel
-    $scTlpScript.Dock = 'Top'
-    $scTlpScript.AutoSize = $true
-    $scTlpScript.AutoSizeMode = 'GrowAndShrink'
-    $scTlpScript.ColumnCount = 2
-    $scTlpScript.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 6)
-    [void]$scTlpScript.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
-    [void]$scTlpScript.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
-    $scTlpMain.Controls.Add($scTlpScript)
-
-    $scTxtScript = New-Object System.Windows.Forms.TextBox
-    $scTxtScript.Dock = 'Fill'
-    $scTxtScript.BorderStyle = 'FixedSingle'
-    $scTxtScript.BackColor = $p.BgInput
-    $scTxtScript.ForeColor = $p.FgPrimary
-    $scTxtScript.Margin = New-Object System.Windows.Forms.Padding(0, 1, 8, 1)
-    $scTlpScript.Controls.Add($scTxtScript, 0, 0)
-
-    $scBtnBrowse = New-Object System.Windows.Forms.Button
-    $scBtnBrowse.Text = 'Browse...'
-    $scBtnBrowse.Size = New-Object System.Drawing.Size(88, 26)
-    $scBtnBrowse.FlatStyle = 'Flat'
-    $scBtnBrowse.Cursor = 'Hand'
-    $scBtnBrowse.BackColor = $p.BtnSecondary
-    $scBtnBrowse.ForeColor = $p.FgPrimary
-    $scBtnBrowse.FlatAppearance.BorderColor = $p.Border
-    $scBtnBrowse.Margin = New-Object System.Windows.Forms.Padding(0)
-    $scTlpScript.Controls.Add($scBtnBrowse, 1, 0)
-
-    # 2. Shortcut Name Row
-    $scLblName = New-Object System.Windows.Forms.Label
-    $scLblName.Text = 'Desktop Shortcut Name:'
-    $scLblName.AutoSize = $true
-    $scLblName.ForeColor = $p.FgPrimary
-    $scLblName.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 2)
-    $scTlpMain.Controls.Add($scLblName)
-
-    $scTxtName = New-Object System.Windows.Forms.TextBox
-    $scTxtName.Dock = 'Top'
-    $scTxtName.BorderStyle = 'FixedSingle'
-    $scTxtName.BackColor = $p.BgInput
-    $scTxtName.ForeColor = $p.FgPrimary
-    $scTxtName.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 6)
-    $scTlpMain.Controls.Add($scTxtName)
-
-    # 3. Shortcut Icon Row
-    $scLblIcon = New-Object System.Windows.Forms.Label
-    $scLblIcon.Text = 'Shortcut Icon (.ico, .exe, .dll):'
-    $scLblIcon.AutoSize = $true
-    $scLblIcon.ForeColor = $p.FgPrimary
-    $scLblIcon.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 2)
-    $scTlpMain.Controls.Add($scLblIcon)
-
-    $scTlpIcon = New-Object System.Windows.Forms.TableLayoutPanel
-    $scTlpIcon.Dock = 'Top'
-    $scTlpIcon.AutoSize = $true
-    $scTlpIcon.AutoSizeMode = 'GrowAndShrink'
-    $scTlpIcon.ColumnCount = 3
-    $scTlpIcon.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 8)
-    [void]$scTlpIcon.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
-    [void]$scTlpIcon.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
-    [void]$scTlpIcon.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
-    $scTlpMain.Controls.Add($scTlpIcon)
-
-    $scPnlIcon = New-Object System.Windows.Forms.Panel
-    $scPnlIcon.Size = New-Object System.Drawing.Size(42, 42)
-    $scPnlIcon.BorderStyle = 'FixedSingle'
-    $scPnlIcon.BackColor = $p.BgInput
-    $scPnlIcon.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
-    $scTlpIcon.Controls.Add($scPnlIcon, 0, 0)
-
-    $scPicIcon = New-Object System.Windows.Forms.PictureBox
-    $scPicIcon.Location = New-Object System.Drawing.Point(4, 4)
-    $scPicIcon.Size = New-Object System.Drawing.Size(32, 32)
-    $scPicIcon.SizeMode = 'Zoom'
-    $scPnlIcon.Controls.Add($scPicIcon)
-
-    $scTxtIcon = New-Object System.Windows.Forms.TextBox
-    $scTxtIcon.Dock = 'Fill'
-    $scTxtIcon.Text = $ps5IconSpec
-    $scTxtIcon.BorderStyle = 'FixedSingle'
-    $scTxtIcon.BackColor = $p.BgInput
-    $scTxtIcon.ForeColor = $p.FgPrimary
-    $scTxtIcon.Margin = New-Object System.Windows.Forms.Padding(0, 9, 8, 8)
-    $scTlpIcon.Controls.Add($scTxtIcon, 1, 0)
-
-    $scFlpIconBtns = New-Object System.Windows.Forms.FlowLayoutPanel
-    $scFlpIconBtns.AutoSize = $true
-    $scFlpIconBtns.AutoSizeMode = 'GrowAndShrink'
-    $scFlpIconBtns.WrapContents = $false
-    $scFlpIconBtns.Margin = New-Object System.Windows.Forms.Padding(0, 7, 0, 0)
-    $scTlpIcon.Controls.Add($scFlpIconBtns, 2, 0)
-
-    $scBtnIcon = New-Object System.Windows.Forms.Button
-    $scBtnIcon.Text = 'Choose Icon...'
-    $scBtnIcon.Size = New-Object System.Drawing.Size(98, 27)
-    $scBtnIcon.FlatStyle = 'Flat'
-    $scBtnIcon.Cursor = 'Hand'
-    $scBtnIcon.BackColor = $p.BtnSecondary
-    $scBtnIcon.ForeColor = $p.FgPrimary
-    $scBtnIcon.FlatAppearance.BorderColor = $p.Border
-    $scBtnIcon.Margin = New-Object System.Windows.Forms.Padding(0, 0, 4, 0)
-    $scFlpIconBtns.Controls.Add($scBtnIcon)
-
-    $scBtnWinIcon = New-Object System.Windows.Forms.Button
-    $scBtnWinIcon.Text = 'Windows Icons...'
-    $scBtnWinIcon.Size = New-Object System.Drawing.Size(110, 27)
-    $scBtnWinIcon.FlatStyle = 'Flat'
-    $scBtnWinIcon.Cursor = 'Hand'
-    $scBtnWinIcon.BackColor = $p.BtnSecondary
-    $scBtnWinIcon.ForeColor = $p.FgPrimary
-    $scBtnWinIcon.FlatAppearance.BorderColor = $p.Border
-    $scBtnWinIcon.Margin = New-Object System.Windows.Forms.Padding(0, 0, 4, 0)
-    $scFlpIconBtns.Controls.Add($scBtnWinIcon)
-
-    $scBtnResetIcon = New-Object System.Windows.Forms.Button
-    $scBtnResetIcon.Text = 'Reset'
-    $scBtnResetIcon.Size = New-Object System.Drawing.Size(56, 27)
-    $scBtnResetIcon.FlatStyle = 'Flat'
-    $scBtnResetIcon.Cursor = 'Hand'
-    $scBtnResetIcon.BackColor = $p.BtnSecondary
-    $scBtnResetIcon.ForeColor = $p.FgPrimary
-    $scBtnResetIcon.FlatAppearance.BorderColor = $p.Border
-    $scBtnResetIcon.Margin = New-Object System.Windows.Forms.Padding(0)
-    $scFlpIconBtns.Controls.Add($scBtnResetIcon)
-
-    # 4. Launch Options GroupBox
-    $scGrpOpts = New-Object System.Windows.Forms.GroupBox
-    $scGrpOpts.Text = 'PowerShell Launch Options'
-    $scGrpOpts.Dock = 'Top'
-    $scGrpOpts.AutoSize = $true
-    $scGrpOpts.AutoSizeMode = 'GrowAndShrink'
-    $scGrpOpts.Padding = New-Object System.Windows.Forms.Padding(12, 20, 12, 8)
-    $scGrpOpts.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 2)
-    $scGrpOpts.BackColor = $p.BgPanel
-    $scGrpOpts.ForeColor = $p.FgPrimary
-    Initialize-ThemedGroupBox -GroupBox $scGrpOpts
-    $scTlpMain.Controls.Add($scGrpOpts)
-
-    $scTlpOpts = New-Object System.Windows.Forms.TableLayoutPanel
-    $scTlpOpts.Dock = 'Top'
-    $scTlpOpts.AutoSize = $true
-    $scTlpOpts.AutoSizeMode = 'GrowAndShrink'
-    $scTlpOpts.ColumnCount = 1
-    $scTlpOpts.BackColor = $p.BgPanel
-    [void]$scTlpOpts.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
-    $scGrpOpts.Controls.Add($scTlpOpts)
-
-    $scFlpModeRow = New-Object System.Windows.Forms.FlowLayoutPanel
-    $scFlpModeRow.Dock = 'Top'
-    $scFlpModeRow.AutoSize = $true
-    $scFlpModeRow.AutoSizeMode = 'GrowAndShrink'
-    $scFlpModeRow.WrapContents = $true
-    $scFlpModeRow.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 4)
-    $scTlpOpts.Controls.Add($scFlpModeRow)
-
-    $scLblMode = New-Object System.Windows.Forms.Label
-    $scLblMode.Text = 'PowerShell Mode:'
-    $scLblMode.AutoSize = $true
-    $scLblMode.ForeColor = $p.FgPrimary
-    $scLblMode.Margin = New-Object System.Windows.Forms.Padding(0, 5, 8, 2)
-    $scFlpModeRow.Controls.Add($scLblMode)
-
-    $scCmbMode = New-Object System.Windows.Forms.ComboBox
-    $scCmbMode.Size = New-Object System.Drawing.Size(212, 25)
-    $scCmbMode.DropDownStyle = 'DropDownList'
-    $scCmbMode.BackColor = $p.BgInput
-    $scCmbMode.ForeColor = $p.FgPrimary
-    $scCmbMode.Margin = New-Object System.Windows.Forms.Padding(0, 1, 10, 2)
-    [void]$scCmbMode.Items.AddRange(@('PowerShell 5.1 (powershell.exe)', 'PowerShell 7.x (pwsh.exe)'))
-    $savedMode = if ($null -ne $script:Config -and ($script:Config.PSObject.Properties.Name -contains 'DefaultShortcutPsMode')) {
-        [string]$script:Config.DefaultShortcutPsMode
-    } else { '5.1' }
+    foreach ($m in @('PowerShell 5.1 (powershell.exe)', 'PowerShell 7.x (pwsh.exe)')) { [void]$scCmbMode.Items.Add($m) }
+    $savedMode = if ($null -ne $script:Config -and ($script:Config.PSObject.Properties.Name -contains 'DefaultShortcutPsMode')) { [string]$script:Config.DefaultShortcutPsMode } else { '5.1' }
     $scCmbMode.SelectedIndex = if ($savedMode -eq '7.x') { 1 } else { 0 }
-    Initialize-ThemedComboBox -ComboBox $scCmbMode
-    $scFlpModeRow.Controls.Add($scCmbMode)
-
-    $scLblModeStatus = New-Object System.Windows.Forms.Label
-    $scLblModeStatus.Text = ''
-    $scLblModeStatus.AutoSize = $true
-    $scLblModeStatus.ForeColor = $p.FgSecondary
-    $scLblModeStatus.Margin = New-Object System.Windows.Forms.Padding(0, 5, 0, 2)
-    $scFlpModeRow.Controls.Add($scLblModeStatus)
-
-    $scFlpRunAsRow = New-Object System.Windows.Forms.FlowLayoutPanel
-    $scFlpRunAsRow.Dock = 'Top'
-    $scFlpRunAsRow.AutoSize = $true
-    $scFlpRunAsRow.AutoSizeMode = 'GrowAndShrink'
-    $scFlpRunAsRow.WrapContents = $true
-    $scFlpRunAsRow.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 2)
-    $scTlpOpts.Controls.Add($scFlpRunAsRow)
-
-    $scChkRunAs = New-Object System.Windows.Forms.CheckBox
-    $scChkRunAs.Text = 'Run as Administrator (UAC prompt on launch)'
-    $scChkRunAs.AutoSize = $true
-    $scChkRunAs.ForeColor = $p.FgPrimary
-    $scChkRunAs.Margin = New-Object System.Windows.Forms.Padding(0, 4, 14, 2)
-    $scFlpRunAsRow.Controls.Add($scChkRunAs)
-
-    $scLblWin = New-Object System.Windows.Forms.Label
-    $scLblWin.Text = 'Window:'
-    $scLblWin.AutoSize = $true
-    $scLblWin.ForeColor = $p.FgPrimary
-    $scLblWin.Margin = New-Object System.Windows.Forms.Padding(0, 5, 6, 2)
-    $scFlpRunAsRow.Controls.Add($scLblWin)
-
-    $scCmbWin = New-Object System.Windows.Forms.ComboBox
-    $scCmbWin.Size = New-Object System.Drawing.Size(108, 25)
-    $scCmbWin.DropDownStyle = 'DropDownList'
-    $scCmbWin.BackColor = $p.BgInput
-    $scCmbWin.ForeColor = $p.FgPrimary
-    $scCmbWin.Margin = New-Object System.Windows.Forms.Padding(0, 1, 0, 2)
-    [void]$scCmbWin.Items.AddRange(@('Normal', 'Minimized', 'Maximized', 'Hidden'))
+    foreach ($w in @('Normal', 'Minimized', 'Maximized', 'Hidden')) { [void]$scCmbWin.Items.Add($w) }
     $scCmbWin.SelectedIndex = 3
-    Initialize-ThemedComboBox -ComboBox $scCmbWin
-    $scFlpRunAsRow.Controls.Add($scCmbWin)
+    $scTxtIcon.Text = $ps5IconSpec
 
-    $scChkNoExit = New-Object System.Windows.Forms.CheckBox
-    $scChkNoExit.Text = 'Keep PowerShell window open after script finishes (-NoExit)'
-    $scChkNoExit.AutoSize = $true
-    $scChkNoExit.ForeColor = $p.FgPrimary
-    $scChkNoExit.Margin = New-Object System.Windows.Forms.Padding(0, 1, 0, 2)
-    $scTlpOpts.Controls.Add($scChkNoExit)
-
-    $scChkBypass = New-Object System.Windows.Forms.CheckBox
-    $scChkBypass.Text = 'Bypass Execution Policy (-ExecutionPolicy Bypass)'
-    $scChkBypass.Checked = $true
-    $scChkBypass.AutoSize = $true
-    $scChkBypass.ForeColor = $p.FgPrimary
-    $scChkBypass.Margin = New-Object System.Windows.Forms.Padding(0, 1, 0, 4)
-    $scTlpOpts.Controls.Add($scChkBypass)
-
-    $scTlpArgs = New-Object System.Windows.Forms.TableLayoutPanel
-    $scTlpArgs.Dock = 'Top'
-    $scTlpArgs.AutoSize = $true
-    $scTlpArgs.AutoSizeMode = 'GrowAndShrink'
-    $scTlpArgs.ColumnCount = 2
-    $scTlpArgs.Margin = New-Object System.Windows.Forms.Padding(0)
-    [void]$scTlpArgs.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
-    [void]$scTlpArgs.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
-    $scTlpOpts.Controls.Add($scTlpArgs)
-
-    $scLblArgs = New-Object System.Windows.Forms.Label
-    $scLblArgs.Text = 'Script Arguments (optional):'
-    $scLblArgs.AutoSize = $true
-    $scLblArgs.ForeColor = $p.FgPrimary
-    $scLblArgs.Margin = New-Object System.Windows.Forms.Padding(0, 4, 8, 2)
-    $scTlpArgs.Controls.Add($scLblArgs, 0, 0)
-
-    $scTxtArgs = New-Object System.Windows.Forms.TextBox
-    $scTxtArgs.Dock = 'Fill'
-    $scTxtArgs.BorderStyle = 'FixedSingle'
-    $scTxtArgs.BackColor = $p.BgInput
-    $scTxtArgs.ForeColor = $p.FgPrimary
-    $scTxtArgs.Margin = New-Object System.Windows.Forms.Padding(0, 1, 0, 1)
-    $scTlpArgs.Controls.Add($scTxtArgs, 1, 0)
-
-    $scForm.ResumeLayout($false)
-    $scForm.PerformLayout()
+    $scWin.Add_SourceInitialized({
+        $shwnd = (New-Object System.Windows.Interop.WindowInteropHelper($scWin)).Handle
+        if ($shwnd -ne [IntPtr]::Zero) { [PSGalSuite.NativeMethods]::ApplyWindowChromeAttributes($shwnd, $useDark) }
+        $wa = [System.Windows.SystemParameters]::WorkArea
+        $scWin.MaxWidth  = [Math]::Max(460, $wa.Width - 20)
+        $scWin.MaxHeight = [Math]::Max(380, $wa.Height - 20)
+        if ($scWin.Height -gt $scWin.MaxHeight) { $scWin.Height = $scWin.MaxHeight }
+        if ($scWin.Width -gt $scWin.MaxWidth)   { $scWin.Width = $scWin.MaxWidth }
+    })
 
     $getDefaultIconForMode = {
         if ($scCmbMode.SelectedIndex -eq 1) {
             $info = Get-Pwsh7Info
-            if ($null -ne $info -and -not [string]::IsNullOrWhiteSpace($info.IconPath)) {
-                return "$($info.IconPath),0"
-            }
+            if ($null -ne $info -and -not [string]::IsNullOrWhiteSpace($info.IconPath)) { return "$($info.IconPath),0" }
         }
         return $ps5IconSpec
     }
@@ -2536,36 +2345,25 @@ function Show-DesktopShortcutDialog {
     $resolveIcon = {
         param([string]$Spec)
         $fallback = & $getDefaultIconForMode
-        $raw   = if ([string]::IsNullOrWhiteSpace($Spec)) { $fallback } else { $Spec.Trim() }
-        $file  = $raw
-        $index = 0
-        if ($raw -match '^(.*),\s*(-?\d+)$') {
-            $file  = $Matches[1].Trim().Trim('"')
-            $index = [int]$Matches[2]
-        }
-        else {
-            $file = $raw.Trim('"')
-        }
+        $raw = if ([string]::IsNullOrWhiteSpace($Spec)) { $fallback } else { $Spec.Trim() }
+        $file = $raw; $index = 0
+        if ($raw -match '^(.*),\s*(-?\d+)$') { $file = $Matches[1].Trim().Trim('"'); $index = [int]$Matches[2] }
+        else { $file = $raw.Trim('"') }
         $expanded = [Environment]::ExpandEnvironmentVariables($file)
         [PSCustomObject]@{ File = $expanded; Index = $index; Spec = "$expanded,$index" }
     }
 
     $refreshIcon = {
-        if (-not $script:HasWin32) { return }
         $parsed = & $resolveIcon $scTxtIcon.Text
-        $bmp = [PSGalWin32]::GetIconBitmap($parsed.File, $parsed.Index)
-        $old = $scPicIcon.Image
-        $scPicIcon.Image = $bmp
-        if ($null -ne $old) { $old.Dispose() }
+        $scImgIcon.Source = [PSGalSuite.NativeMethods]::ExtractIndexedIcon($parsed.File, $parsed.Index, 32)
     }
 
     $buildArgs = {
         $parts = New-Object System.Collections.Generic.List[string]
-        $parts.Add('-NoProfile')
-        $parts.Add('-STA')
-        if ($scChkBypass.Checked) { $parts.Add('-ExecutionPolicy Bypass') }
-        if ($scCmbWin.SelectedItem -eq 'Hidden') { $parts.Add('-WindowStyle Hidden') }
-        if ($scChkNoExit.Checked) { $parts.Add('-NoExit') }
+        $parts.Add('-NoProfile'); $parts.Add('-STA')
+        if ([bool]$scChkBypass.IsChecked) { $parts.Add('-ExecutionPolicy Bypass') }
+        if ([string]$scCmbWin.SelectedItem -eq 'Hidden') { $parts.Add('-WindowStyle Hidden') }
+        if ([bool]$scChkNoExit.IsChecked) { $parts.Add('-NoExit') }
         $target = $scTxtScript.Text.Trim()
         if (-not [string]::IsNullOrWhiteSpace($target)) { $parts.Add("-File `"$target`"") }
         if (-not [string]::IsNullOrWhiteSpace($scTxtArgs.Text)) { $parts.Add($scTxtArgs.Text.Trim()) }
@@ -2574,46 +2372,29 @@ function Show-DesktopShortcutDialog {
 
     $refreshModeStatus = {
         if ($scCmbMode.SelectedIndex -eq 0) {
-            $scLblModeStatus.ForeColor = $p.FgSecondary
-            $scLblModeStatus.Text      = 'Built-in (Windows)'
+            $scLblModeStatus.Foreground = $scWin.Resources['Theme'].MutedBrush
+            $scLblModeStatus.Text = 'Built-in (Windows)'
         }
         else {
             $info = Get-Pwsh7Info
-            if ($null -ne $info) {
-                $scLblModeStatus.ForeColor = $p.Success
-                $scLblModeStatus.Text      = 'Installed (Ready)'
-            }
-            else {
-                $scLblModeStatus.ForeColor = [System.Drawing.Color]::FromArgb(210, 153, 34)
-                $scLblModeStatus.Text      = 'Not installed'
-            }
+            if ($null -ne $info) { $scLblModeStatus.Foreground = $scWin.Resources['Theme'].SuccessBrush; $scLblModeStatus.Text = 'Installed (Ready)' }
+            else { $scLblModeStatus.Foreground = $scWin.Resources['Theme'].WarningBrush; $scLblModeStatus.Text = 'Not installed' }
         }
     }
 
     $refreshState = {
         $path = $scTxtScript.Text.Trim()
         $valid = (-not [string]::IsNullOrWhiteSpace($path)) -and (Test-Path -LiteralPath $path -PathType Leaf)
-        $scBtnCreate.Enabled = $valid
-
+        $scBtnCreate.IsEnabled = $valid
         $previewExe = if ($scCmbMode.SelectedIndex -eq 1) {
             $info = Get-Pwsh7Info
             if ($null -ne $info) { $info.ExePath } else { 'pwsh.exe' }
-        }
-        else {
-            $ps5ExePath
-        }
+        } else { $ps5ExePath }
         $scTxtPreview.Text = if ($valid) { "`"$previewExe`" $(& $buildArgs)" } else { '' }
     }
 
     $writeShortcutFile = {
-        param(
-            [string]$TargetExePath,
-            [string]$ShortcutFilePath,
-            [string]$ScriptFilePath,
-            [string]$IconSpec,
-            [string]$ModeLabel
-        )
-
+        param([string]$TargetExePath, [string]$ShortcutFilePath, [string]$ScriptFilePath, [string]$IconSpec, [string]$ModeLabel)
         $wsh = New-Object -ComObject WScript.Shell
         try {
             $lnk = $wsh.CreateShortcut($ShortcutFilePath)
@@ -2621,23 +2402,12 @@ function Show-DesktopShortcutDialog {
             $lnk.Arguments        = (& $buildArgs)
             $lnk.WorkingDirectory = Split-Path -Path $ScriptFilePath -Parent
             $lnk.IconLocation     = $IconSpec
-            $lnk.WindowStyle      = switch ($scCmbWin.SelectedItem) {
-                'Normal'    { 1 }
-                'Minimized' { 7 }
-                'Maximized' { 3 }
-                'Hidden'    { 7 }
-                default     { 1 }
-            }
-            $lnk.Description = "Run $(Split-Path -Path $ScriptFilePath -Leaf) via $ModeLabel"
+            $lnk.WindowStyle      = switch ([string]$scCmbWin.SelectedItem) { 'Minimized' { 7 } 'Maximized' { 3 } 'Hidden' { 7 } default { 1 } }
+            $lnk.Description      = "Run $(Split-Path -Path $ScriptFilePath -Leaf) via $ModeLabel"
             $lnk.Save()
         }
-        finally {
-            if ($null -ne $wsh) {
-                [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wsh)
-            }
-        }
-
-        if ($scChkRunAs.Checked) {
+        finally { if ($null -ne $wsh) { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wsh) } }
+        if ([bool]$scChkRunAs.IsChecked) {
             $bytes = [System.IO.File]::ReadAllBytes($ShortcutFilePath)
             $bytes[21] = $bytes[21] -bor 0x20
             [System.IO.File]::WriteAllBytes($ShortcutFilePath, $bytes)
@@ -2645,212 +2415,127 @@ function Show-DesktopShortcutDialog {
     }
 
     $startPwsh7Install = {
-        param(
-            [bool]$CreateAfterInstall,
-            [string]$ShortcutPath,
-            [string]$ScriptPath,
-            [string]$CleanName,
-            [string]$IconSpec
-        )
-
-        $scBtnCreate.Enabled  = $false
-        $scBtnClose.Enabled   = $false
-        $scBtnBrowse.Enabled  = $false
-        $scCmbMode.Enabled    = $false
-        $scLblStatus.ForeColor = $p.Accent
-        $scLblStatus.Text      = 'Installing PowerShell 7.x... Please wait.'
+        param([bool]$CreateAfterInstall, [string]$ShortcutPath, [string]$ScriptPath, [string]$CleanName, [string]$IconSpec)
+        $scBtnCreate.IsEnabled = $false; $scBtnClose.IsEnabled = $false; $scBtnBrowse.IsEnabled = $false; $scCmbMode.IsEnabled = $false
+        $scLblStatus.Foreground = $scWin.Resources['Theme'].AccentBrush
+        $scLblStatus.Text = 'Installing PowerShell 7.x... Please wait.'
 
         $installWork = {
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-
             $wingetCmd = Get-Command -Name 'winget.exe' -ErrorAction SilentlyContinue
             if ($null -ne $wingetCmd) {
-                $wgArgs = 'install --id Microsoft.PowerShell --source winget --accept-package-agreements --accept-source-agreements --silent'
-                $proc = Start-Process -FilePath $wingetCmd.Source -ArgumentList $wgArgs -Wait -PassThru -WindowStyle Hidden
-                if ($proc.ExitCode -eq 0) {
-                    return 'winget'
-                }
+                $proc = Start-Process -FilePath $wingetCmd.Source -ArgumentList 'install --id Microsoft.PowerShell --source winget --accept-package-agreements --accept-source-agreements --silent' -Wait -PassThru -WindowStyle Hidden
+                if ($proc.ExitCode -eq 0) { return 'winget' }
             }
-
-            $arch    = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'win-arm64.msi' } else { 'win-x64.msi' }
-            $headers = @{ 'User-Agent' = 'PSGallery-Manager' }
-            $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/PowerShell/PowerShell/releases/latest' -Headers $headers -TimeoutSec 25 -ErrorAction Stop
-            $asset   = $release.assets | Where-Object { $_.name -like "*$arch" } | Select-Object -First 1
-            if ($null -eq $asset) {
-                throw "No matching PowerShell 7 installer ($arch) was found on GitHub."
-            }
-
-            $msiPath = Join-Path -Path $env:TEMP -ChildPath $asset.name
+            $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'win-arm64.msi' } else { 'win-x64.msi' }
+            $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/PowerShell/PowerShell/releases/latest' -Headers @{ 'User-Agent' = 'PSGallery-Manager' } -TimeoutSec 25 -ErrorAction Stop
+            $asset = $release.assets | Where-Object { $_.name -like "*$arch" } | Select-Object -First 1
+            if ($null -eq $asset) { throw "No matching PowerShell 7 installer ($arch) was found on GitHub." }
+            $msiPath = Join-Path $env:TEMP $asset.name
             Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $msiPath -UseBasicParsing -TimeoutSec 120 -ErrorAction Stop
-
-            $msiArgs = "/i `"$msiPath`" /passive ADD_EXPLORER_CONTEXT_MENU_OPENPOWERSHELL=1 ADD_FILE_CONTEXT_MENU_RUNPOWERSHELL=1 USE_MU=1 ENABLE_MU=1"
-            $msiProc = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait -PassThru
+            $msiProc = Start-Process -FilePath 'msiexec.exe' -ArgumentList "/i `"$msiPath`" /passive ADD_EXPLORER_CONTEXT_MENU_OPENPOWERSHELL=1 ADD_FILE_CONTEXT_MENU_RUNPOWERSHELL=1 USE_MU=1 ENABLE_MU=1" -Wait -PassThru
             Remove-Item -LiteralPath $msiPath -Force -ErrorAction SilentlyContinue
-
-            if ($msiProc.ExitCode -ne 0 -and $msiProc.ExitCode -ne 3010) {
-                throw "PowerShell 7 installer exited with code $($msiProc.ExitCode)."
-            }
+            if ($msiProc.ExitCode -ne 0 -and $msiProc.ExitCode -ne 3010) { throw "PowerShell 7 installer exited with code $($msiProc.ExitCode)." }
             return 'msi'
         }
 
-        $state = @{
-            CreateAfterInstall = $CreateAfterInstall
-            ShortcutPath       = $ShortcutPath
-            ScriptPath         = $ScriptPath
-            CleanName          = $CleanName
-            IconSpec           = $IconSpec
-        }
-
+        $state = @{ CreateAfterInstall = $CreateAfterInstall; ShortcutPath = $ShortcutPath; ScriptPath = $ScriptPath; CleanName = $CleanName; IconSpec = $IconSpec }
         Invoke-AsyncTask -Work $installWork -State $state -OnComplete {
             param($res, $err, $st)
-            if ($scForm.IsDisposed) { return }
-
-            $scBtnClose.Enabled  = $true
-            $scBtnBrowse.Enabled = $true
-            $scCmbMode.Enabled   = $true
+            if (-not $scWin.IsLoaded) { return }
+            $scBtnClose.IsEnabled = $true; $scBtnBrowse.IsEnabled = $true; $scCmbMode.IsEnabled = $true
             & $refreshState
-
             if ($err) {
                 & $refreshModeStatus
-                $scLblStatus.ForeColor = $p.Danger
+                $scLblStatus.Foreground = $scWin.Resources['Theme'].DangerBrush
                 $scLblStatus.Text = "Install failed: $err"
-                [System.Windows.Forms.MessageBox]::Show($scForm, "PowerShell 7 installation failed:`n$err", 'Installation Error', 'OK', 'Error') | Out-Null
+                [System.Windows.MessageBox]::Show($scWin, "PowerShell 7 installation failed:`n$err", 'Installation Error', 'OK', 'Error') | Out-Null
                 return
             }
-
             $installedInfo = Get-Pwsh7Info
             if ($null -eq $installedInfo) {
                 & $refreshModeStatus
-                $scLblStatus.ForeColor = $p.Danger
+                $scLblStatus.Foreground = $scWin.Resources['Theme'].DangerBrush
                 $scLblStatus.Text = 'PowerShell 7 installed, but pwsh.exe was not found.'
-                [System.Windows.Forms.MessageBox]::Show($scForm, 'PowerShell 7 finished installing, but pwsh.exe could not be located automatically. Click Create Shortcut again to retry.', 'Detection Needed', 'OK', 'Warning') | Out-Null
                 return
             }
-
             $finalIconSpec = $st.IconSpec
             if ([string]::IsNullOrWhiteSpace($finalIconSpec) -or ($finalIconSpec -ieq $ps5IconSpec)) {
-                $finalIconSpec = "$($installedInfo.IconPath),0"
-                $scTxtIcon.Text = $finalIconSpec
+                $finalIconSpec = "$($installedInfo.IconPath),0"; $scTxtIcon.Text = $finalIconSpec
             }
-
-            & $refreshModeStatus
-            & $refreshState
-
+            & $refreshModeStatus; & $refreshState
             if ($st.CreateAfterInstall) {
                 try {
                     & $writeShortcutFile $installedInfo.ExePath $st.ShortcutPath $st.ScriptPath $finalIconSpec 'PowerShell 7.x'
-                    $scLblStatus.ForeColor = $p.Success
+                    $scLblStatus.Foreground = $scWin.Resources['Theme'].SuccessBrush
                     $scLblStatus.Text = "Installed PowerShell 7.x and created '$($st.CleanName).lnk'."
                 }
                 catch {
-                    $scLblStatus.ForeColor = $p.Danger
+                    $scLblStatus.Foreground = $scWin.Resources['Theme'].DangerBrush
                     $scLblStatus.Text = "Installed PS 7, but shortcut failed: $($_.Exception.Message)"
                 }
             }
             else {
-                $scLblStatus.ForeColor = $p.Success
+                $scLblStatus.Foreground = $scWin.Resources['Theme'].SuccessBrush
                 $scLblStatus.Text = 'PowerShell 7.x installed. Ready to create shortcut.'
             }
         }
     }
 
-    $scCmbMode.Add_SelectedIndexChanged({
+    $scCmbMode.Add_SelectionChanged({
         $isPs7 = ($scCmbMode.SelectedIndex -eq 1)
         if ($null -ne $script:Config) {
             $modeVal = if ($isPs7) { '7.x' } else { '5.1' }
-            if ($script:Config.PSObject.Properties.Name -contains 'DefaultShortcutPsMode') {
-                $script:Config.DefaultShortcutPsMode = $modeVal
-            }
-            else {
-                $script:Config | Add-Member -NotePropertyName 'DefaultShortcutPsMode' -NotePropertyValue $modeVal -Force
-            }
-            if (Get-Command Save-AppConfig -ErrorAction SilentlyContinue) { Save-AppConfig }
+            $script:Config | Add-Member -NotePropertyName 'DefaultShortcutPsMode' -NotePropertyValue $modeVal -Force
+            Save-AppConfig
         }
-
         $curIcon = $scTxtIcon.Text.Trim()
         if ($isPs7) {
             $info = Get-Pwsh7Info
             if ($null -ne $info) {
-                if ([string]::IsNullOrWhiteSpace($curIcon) -or ($curIcon -ieq $ps5IconSpec)) {
-                    $scTxtIcon.Text = "$($info.IconPath),0"
-                }
+                if ([string]::IsNullOrWhiteSpace($curIcon) -or ($curIcon -ieq $ps5IconSpec)) { $scTxtIcon.Text = "$($info.IconPath),0" }
             }
             else {
-                & $refreshModeStatus
-                & $refreshState
-                $askNow = [System.Windows.Forms.MessageBox]::Show(
-                    $scForm,
-                    "PowerShell 7.x (pwsh.exe) is not currently installed on this PC.`n`nWould you like to download and install PowerShell 7 now?",
-                    'PowerShell 7.x Not Installed',
-                    'YesNo',
-                    'Question'
-                )
-                if ($askNow -eq 'Yes') {
+                & $refreshModeStatus; & $refreshState
+                if ([System.Windows.MessageBox]::Show($scWin, "PowerShell 7.x (pwsh.exe) is not currently installed on this PC.`n`nDownload and install PowerShell 7 now?", 'PowerShell 7.x Not Installed', 'YesNo', 'Question') -eq 'Yes') {
                     & $startPwsh7Install $false '' '' '' $scTxtIcon.Text
                 }
                 return
             }
         }
-        else {
-            if ([string]::IsNullOrWhiteSpace($curIcon) -or ($curIcon -match '\\pwsh\.exe,0$')) {
-                $scTxtIcon.Text = $ps5IconSpec
-            }
+        elseif ([string]::IsNullOrWhiteSpace($curIcon) -or ($curIcon -match '\\pwsh\.exe,0$')) {
+            $scTxtIcon.Text = $ps5IconSpec
         }
-
-        & $refreshModeStatus
-        & $refreshState
+        & $refreshModeStatus; & $refreshState
     })
 
     $scBtnBrowse.Add_Click({
-        $dlg = New-Object System.Windows.Forms.OpenFileDialog -Property @{
-            Title = 'Select a PowerShell Script (.ps1)'; Filter = 'PowerShell Scripts (*.ps1)|*.ps1|All Files (*.*)|*.*'; CheckFileExists = $true
-        }
-        if ($dlg.ShowDialog($scForm) -eq 'OK') {
+        $dlg = New-Object Microsoft.Win32.OpenFileDialog
+        $dlg.Title = 'Select a PowerShell Script (.ps1)'; $dlg.Filter = 'PowerShell Scripts (*.ps1)|*.ps1|All Files (*.*)|*.*'; $dlg.CheckFileExists = $true
+        if ($dlg.ShowDialog($scWin) -eq $true) {
             $scTxtScript.Text = $dlg.FileName
             $scTxtName.Text   = [System.IO.Path]::GetFileNameWithoutExtension($dlg.FileName)
             & $refreshState
         }
-        $dlg.Dispose()
     })
-
-    $openIconPickerForFile = {
-        param([string]$SeedPath, [int]$SeedIndex)
-        if (-not $script:HasWin32) { return }
-        $sb = New-Object System.Text.StringBuilder(260)
-        [void]$sb.Append($SeedPath)
-        $idx = [int]$SeedIndex
-        if ([PSGalWin32]::PickIconDlg($scForm.Handle, $sb, $sb.Capacity, [ref]$idx) -ne 0) {
-            $scTxtIcon.Text = "$([Environment]::ExpandEnvironmentVariables($sb.ToString())),$idx"
-        }
-    }
-
-    $scBtnIcon.Add_Click({
-        $parsed   = & $resolveIcon $scTxtIcon.Text
-        $fallback = if ($scCmbMode.SelectedIndex -eq 1 -and (Get-Pwsh7Info)) { (Get-Pwsh7Info).IconPath } else { $ps5ExePath }
-        $seedFile = if (Test-Path -LiteralPath $parsed.File -PathType Leaf) { $parsed.File } else { $fallback }
-        $seedIdx  = if (Test-Path -LiteralPath $parsed.File -PathType Leaf) { $parsed.Index } else { 0 }
-        & $openIconPickerForFile $seedFile $seedIdx
+    $scBtnIconGrid.Add_Click({
+        $picked = Show-IconPickerDialog -OwnerWindow $scWin -InitialIconSpec $scTxtIcon.Text.Trim()
+        if ($picked) { $scTxtIcon.Text = $picked }
     })
-
-    $scBtnWinIcon.Add_Click({
-        & $openIconPickerForFile $winShellDll 0
+    $scBtnIconBrowse.Add_Click({
+        $dlg = New-Object Microsoft.Win32.OpenFileDialog
+        $dlg.Title = 'Select Icon File'; $dlg.Filter = 'Icon Sources (*.ico;*.exe;*.dll)|*.ico;*.exe;*.dll|All Files (*.*)|*.*'
+        if ($dlg.ShowDialog($scWin) -eq $true) { $scTxtIcon.Text = "$($dlg.FileName),0" }
     })
-
     $scBtnResetIcon.Add_Click({ $scTxtIcon.Text = (& $getDefaultIconForMode) })
     $scTxtIcon.Add_TextChanged({ & $refreshIcon })
     $scTxtScript.Add_TextChanged({ & $refreshState })
-    $scChkBypass.Add_CheckedChanged({ & $refreshState })
-    $scChkNoExit.Add_CheckedChanged({ & $refreshState })
+    $scChkBypass.Add_Click({ & $refreshState })
+    $scChkNoExit.Add_Click({ & $refreshState })
     $scTxtArgs.Add_TextChanged({ & $refreshState })
-
-    $scCmbWin.Add_SelectedIndexChanged({
-        if ($scCmbWin.SelectedItem -eq 'Hidden') {
-            $scChkNoExit.Checked = $false
-            $scChkNoExit.Enabled = $false
-        }
-        else {
-            $scChkNoExit.Enabled = $true
-        }
+    $scCmbWin.Add_SelectionChanged({
+        if ([string]$scCmbWin.SelectedItem -eq 'Hidden') { $scChkNoExit.IsChecked = $false; $scChkNoExit.IsEnabled = $false }
+        else { $scChkNoExit.IsEnabled = $true }
         & $refreshState
     })
 
@@ -2858,66 +2543,45 @@ function Show-DesktopShortcutDialog {
         try {
             $scriptPath = $scTxtScript.Text.Trim()
             if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
-                $scLblStatus.ForeColor = $p.Danger
-                $scLblStatus.Text = 'Error: The selected script file does not exist.'
-                return
+                $scLblStatus.Foreground = $scWin.Resources['Theme'].DangerBrush; $scLblStatus.Text = 'Error: The selected script file does not exist.'; return
             }
             $iconInfo = & $resolveIcon $scTxtIcon.Text
             if (-not (Test-Path -LiteralPath $iconInfo.File -PathType Leaf)) {
-                $scLblStatus.ForeColor = $p.Danger
-                $scLblStatus.Text = 'Error: The selected icon file does not exist.'
-                return
+                $scLblStatus.Foreground = $scWin.Resources['Theme'].DangerBrush; $scLblStatus.Text = 'Error: The selected icon file does not exist.'; return
             }
-
             $rawName = if ([string]::IsNullOrWhiteSpace($scTxtName.Text)) { [System.IO.Path]::GetFileNameWithoutExtension($scriptPath) } else { $scTxtName.Text.Trim() }
             $invalidRegex = [Regex]::Escape(([System.IO.Path]::GetInvalidFileNameChars() -join ''))
             $cleanName = ($rawName -replace "[$invalidRegex]", '').Trim()
             if ([string]::IsNullOrWhiteSpace($cleanName)) { $cleanName = [System.IO.Path]::GetFileNameWithoutExtension($scriptPath) }
             $scTxtName.Text = $cleanName
-
-            $shortcutPath = Join-Path -Path $desktopPath -ChildPath "$cleanName.lnk"
+            $shortcutPath = Join-Path $desktopPath "$cleanName.lnk"
             if (Test-Path -LiteralPath $shortcutPath) {
-                $ow = [System.Windows.Forms.MessageBox]::Show($scForm, "Overwrite existing '$cleanName.lnk' on Desktop?", 'Confirm Overwrite', 'YesNo', 'Question')
-                if ($ow -ne 'Yes') { return }
+                if ([System.Windows.MessageBox]::Show($scWin, "Overwrite existing '$cleanName.lnk' on Desktop?", 'Confirm Overwrite', 'YesNo', 'Question') -ne 'Yes') { return }
             }
-
             if ($scCmbMode.SelectedIndex -eq 0) {
                 & $writeShortcutFile $ps5ExePath $shortcutPath $scriptPath $iconInfo.Spec 'PowerShell 5.1'
-                $scLblStatus.ForeColor = $p.Success
+                $scLblStatus.Foreground = $scWin.Resources['Theme'].SuccessBrush
                 $scLblStatus.Text = "Created '$cleanName.lnk' (PowerShell 5.1) on your Desktop."
                 return
             }
-
             $pwsh7Info = Get-Pwsh7Info
             if ($null -ne $pwsh7Info) {
                 & $writeShortcutFile $pwsh7Info.ExePath $shortcutPath $scriptPath $iconInfo.Spec 'PowerShell 7.x'
-                $scLblStatus.ForeColor = $p.Success
+                $scLblStatus.Foreground = $scWin.Resources['Theme'].SuccessBrush
                 $scLblStatus.Text = "Created '$cleanName.lnk' (PowerShell 7.x) on your Desktop."
                 return
             }
-
-            $ask = [System.Windows.Forms.MessageBox]::Show(
-                $scForm,
-                "PowerShell 7.x (pwsh.exe) is not currently installed on this PC.`n`nWould you like to download and install PowerShell 7 now, and then create '$cleanName.lnk'?",
-                'PowerShell 7.x Not Installed',
-                'YesNo',
-                'Question'
-            )
-            if ($ask -ne 'Yes') {
-                $scLblStatus.ForeColor = $p.FgSecondary
-                $scLblStatus.Text = 'Canceled: PowerShell 7.x is not installed.'
-                return
+            if ([System.Windows.MessageBox]::Show($scWin, "PowerShell 7.x (pwsh.exe) is not currently installed on this PC.`n`nDownload and install PowerShell 7 now, and then create '$cleanName.lnk'?", 'PowerShell 7.x Not Installed', 'YesNo', 'Question') -ne 'Yes') {
+                $scLblStatus.Foreground = $scWin.Resources['Theme'].MutedBrush; $scLblStatus.Text = 'Canceled: PowerShell 7.x is not installed.'; return
             }
-
             & $startPwsh7Install $true $shortcutPath $scriptPath $cleanName $iconInfo.Spec
         }
         catch {
-            $scLblStatus.ForeColor = $p.Danger
+            $scLblStatus.Foreground = $scWin.Resources['Theme'].DangerBrush
             $scLblStatus.Text = "Failed: $($_.Exception.Message)"
         }
     })
-
-    $scBtnClose.Add_Click({ $scForm.Close() })
+    $scBtnClose.Add_Click({ $scWin.Close() })
 
     if (-not [string]::IsNullOrWhiteSpace($DefaultScriptPath) -and (Test-Path -LiteralPath $DefaultScriptPath -PathType Leaf)) {
         $scTxtScript.Text = $DefaultScriptPath
@@ -2925,48 +2589,31 @@ function Show-DesktopShortcutDialog {
     }
     if ($scCmbMode.SelectedIndex -eq 1) {
         $initialInfo = Get-Pwsh7Info
-        if ($null -ne $initialInfo) {
-            $scTxtIcon.Text = "$($initialInfo.IconPath),0"
-        }
+        if ($null -ne $initialInfo) { $scTxtIcon.Text = "$($initialInfo.IconPath),0" }
     }
-
-    $scChkNoExit.Checked = $false
-    $scChkNoExit.Enabled = $false
-    & $refreshModeStatus
-    & $refreshIcon
-    & $refreshState
-
-    [void]$scForm.ShowDialog($form)
-    if ($null -ne $scPicIcon.Image) { $scPicIcon.Image.Dispose() }
-    $scForm.Dispose()
+    $scChkNoExit.IsChecked = $false; $scChkNoExit.IsEnabled = $false
+    & $refreshModeStatus; & $refreshIcon; & $refreshState
+    [void]$scWin.ShowDialog()
 }
 
 # ==============================================================================
-# 10. PUBLISHER LOGIC (AST PARSER HEADER TOKENIZER & LOSSLESS WRITER)
+# 9. PUBLISHER LOGIC (AST PARSER HEADER TOKENIZER & LOSSLESS WRITER)
 # ==============================================================================
 function Write-PubLog {
     param([string]$Message, [string]$Level = 'INFO')
     $ts = (Get-Date).ToString('HH:mm:ss')
     $txtPubLog.AppendText("[$ts] [$Level] $Message`r`n")
-    $txtPubLog.SelectionStart = $txtPubLog.Text.Length
-    $txtPubLog.ScrollToCaret()
+    $txtPubLog.ScrollToEnd()
 }
 
 function Enable-DotNetStrongCrypto {
     param([switch]$VerboseOutput)
     if (-not $script:IsAdmin) {
-        if ($VerboseOutput) {
-            Write-PubLog 'Not running as Administrator; cannot update system .NET TLS registry keys.' 'WARN'
-        }
+        if ($VerboseOutput) { Write-PubLog 'Not running as Administrator; cannot update system .NET TLS registry keys.' 'WARN' }
         return $false
     }
-
-    $regPaths = @(
-        'HKLM:\SOFTWARE\Microsoft\.NETFramework\v4.0.30319',
-        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\.NETFramework\v4.0.30319'
-    )
     $updated = $false
-    foreach ($path in $regPaths) {
+    foreach ($path in @('HKLM:\SOFTWARE\Microsoft\.NETFramework\v4.0.30319', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\.NETFramework\v4.0.30319')) {
         if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
         $props  = Get-ItemProperty -Path $path -ErrorAction SilentlyContinue
         $strong = Get-SafeProp -Obj $props -Name 'SchUseStrongCrypto' -Default 0
@@ -2981,21 +2628,16 @@ function Enable-DotNetStrongCrypto {
 
 function Refresh-PubRecentDropdown {
     param([string]$SelectPath = '')
-    $prev = $script:SuppressEvents
-    $script:SuppressEvents = $true
+    $prev = $script:SuppressEvents; $script:SuppressEvents = $true
     try {
         $cmbPubRecent.Items.Clear()
         $items = @($script:Config.PubRecentPackages)
         if ($items.Count -eq 0) {
             [void]$cmbPubRecent.Items.Add('(No recent packages yet)')
-            $cmbPubRecent.SelectedIndex = 0
-            $cmbPubRecent.Enabled = $false
-            $btnPubClearRecent.Enabled = $false
-            $cmbPubRecent.Invalidate()
+            $cmbPubRecent.SelectedIndex = 0; $cmbPubRecent.IsEnabled = $false; $btnPubClearRecent.IsEnabled = $false
             return
         }
-        $cmbPubRecent.Enabled = $true
-        $btnPubClearRecent.Enabled = $true
+        $cmbPubRecent.IsEnabled = $true; $btnPubClearRecent.IsEnabled = $true
         $matchIdx = -1
         for ($i = 0; $i -lt $items.Count; $i++) {
             $e = $items[$i]
@@ -3003,21 +2645,18 @@ function Refresh-PubRecentDropdown {
             if (-not [string]::IsNullOrWhiteSpace($SelectPath) -and ($e.Path -ieq $SelectPath)) { $matchIdx = $i }
         }
         $cmbPubRecent.SelectedIndex = $matchIdx
-        $cmbPubRecent.Invalidate()
     }
-    finally {
-        $script:SuppressEvents = $prev
-    }
+    finally { $script:SuppressEvents = $prev }
 }
 
 function Save-PubStateToConfig {
     if ($script:IsInitializing) { return }
-    $isScript = $rbPubScript.Checked
+    $isScript = [bool]$rbPubScript.IsChecked
     $curPath  = $txtPubPath.Text.Trim()
     $script:Config.PubPackageType = if ($isScript) { 'Script' } else { 'Module' }
     if ($isScript) { $script:Config.PubLastScriptPath = $curPath } else { $script:Config.PubLastModulePath = $curPath }
     $script:Config.PubRepository     = if ([string]::IsNullOrWhiteSpace($txtPubRepo.Text)) { 'PSGallery' } else { $txtPubRepo.Text.Trim() }
-    $script:Config.PubAutoInjectMeta = [bool]$chkPubAutoMeta.Checked
+    $script:Config.PubAutoInjectMeta = [bool]$chkPubAutoMeta.IsChecked
     Save-AppConfig
 }
 
@@ -3038,104 +2677,55 @@ function Add-PubRecentPackage {
 
 function Get-LeadingHeaderTokens {
     param([string]$SourceText)
-
-    $tokens = $null
-    $errors = $null
+    $tokens = $null; $errors = $null
     [void][System.Management.Automation.Language.Parser]::ParseInput($SourceText, [ref]$tokens, [ref]$errors)
-
-    $headerComments  = New-Object System.Collections.Generic.List[System.Management.Automation.Language.Token]
+    $headerComments = New-Object System.Collections.Generic.List[System.Management.Automation.Language.Token]
     $headerEndOffset = 0
-
     if ($null -ne $tokens) {
         foreach ($tok in $tokens) {
-            if ($tok.Kind -eq [System.Management.Automation.Language.TokenKind]::EndOfInput) {
-                break
-            }
-            if ($tok.Kind -eq [System.Management.Automation.Language.TokenKind]::NewLine) {
-                $headerEndOffset = $tok.Extent.EndOffset
-                continue
-            }
-            if ($tok.Kind -eq [System.Management.Automation.Language.TokenKind]::Comment) {
-                [void]$headerComments.Add($tok)
-                $headerEndOffset = $tok.Extent.EndOffset
-                continue
-            }
+            if ($tok.Kind -eq [System.Management.Automation.Language.TokenKind]::EndOfInput) { break }
+            if ($tok.Kind -eq [System.Management.Automation.Language.TokenKind]::NewLine) { $headerEndOffset = $tok.Extent.EndOffset; continue }
+            if ($tok.Kind -eq [System.Management.Automation.Language.TokenKind]::Comment) { [void]$headerComments.Add($tok); $headerEndOffset = $tok.Extent.EndOffset; continue }
             break
         }
     }
-
-    return [PSCustomObject]@{
-        Comments        = @($headerComments)
-        HeaderEndOffset = $headerEndOffset
-    }
+    return [PSCustomObject]@{ Comments = @($headerComments); HeaderEndOffset = $headerEndOffset }
 }
 
 function Get-ParsedScriptMetadata {
     param([string]$FilePath)
-
     $rawContent = (Get-Content -Path $FilePath -Raw -Encoding UTF8 -ErrorAction Stop) -replace "`r`n", "`n" -replace "`n", "`r`n"
-    $rawTags    = [ordered]@{}
+    $rawTags = [ordered]@{}
     $meta = @{
-        HasScriptInfo     = $false
-        HasHelpBlock      = $false
-        Version           = ''
-        Guid              = ''
-        Author            = ''
-        CompanyName       = ''
-        Copyright         = ''
-        Tags              = @()
-        LicenseUri        = ''
-        ProjectUri        = ''
-        ReleaseNotes      = ''
-        Description       = ''
-        RawScriptInfoTags = $rawTags
+        HasScriptInfo = $false; HasHelpBlock = $false; Version = ''; Guid = ''; Author = ''; CompanyName = ''
+        Copyright = ''; Tags = @(); LicenseUri = ''; ProjectUri = ''; ReleaseNotes = ''; Description = ''; RawScriptInfoTags = $rawTags
     }
-
-    $header   = Get-LeadingHeaderTokens -SourceText $rawContent
-    $openTag  = '<#' + 'PSScriptInfo'
-    $closeTag = '#' + '>'
+    $header = Get-LeadingHeaderTokens -SourceText $rawContent
+    $openTag = '<#' + 'PSScriptInfo'; $closeTag = '#' + '>'
 
     foreach ($tok in $header.Comments) {
         $text = $tok.Text
         if ($text.StartsWith($openTag, [System.StringComparison]::OrdinalIgnoreCase) -and $text.EndsWith($closeTag)) {
             $meta.HasScriptInfo = $true
             $infoBody = $text.Substring($openTag.Length, $text.Length - $openTag.Length - $closeTag.Length)
-
             $tagMatches = [regex]::Matches($infoBody, '(?ms)^\s*\.([A-Z]+)\b([^\r\n]*)(.*?)(?=(?:^\s*\.[A-Z]+\b|\z))')
             foreach ($m in $tagMatches) {
-                $key       = $m.Groups[1].Value.ToUpperInvariant()
+                $key = $m.Groups[1].Value.ToUpperInvariant()
                 $inlineVal = $m.Groups[2].Value.Trim()
                 $blockVal  = ($m.Groups[3].Value -replace '^(?:\s*\r?\n)+', '').TrimEnd()
-                $combined  = if ($inlineVal -and $blockVal) {
-                    "$inlineVal`r`n$blockVal"
-                } elseif ($inlineVal) {
-                    $inlineVal
-                } else {
-                    $blockVal
-                }
-
-                $trimmedVal    = $combined.Trim()
-                $rawTags[$key] = $trimmedVal
-
+                $combined  = if ($inlineVal -and $blockVal) { "$inlineVal`r`n$blockVal" } elseif ($inlineVal) { $inlineVal } else { $blockVal }
+                $trimmedVal = $combined.Trim(); $rawTags[$key] = $trimmedVal
                 switch ($key) {
                     'VERSION'      { $meta.Version      = $trimmedVal }
                     'GUID'         { $meta.Guid         = $trimmedVal }
                     'AUTHOR'       { $meta.Author       = $trimmedVal }
                     'COMPANYNAME'  { $meta.CompanyName  = $trimmedVal }
                     'COPYRIGHT'    { $meta.Copyright    = $trimmedVal }
-                    'TAGS'         {
-                        if (-not [string]::IsNullOrWhiteSpace($trimmedVal)) {
-                            $meta.Tags = @($trimmedVal -split '[,\s]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
-                        }
-                    }
+                    'TAGS'         { if (-not [string]::IsNullOrWhiteSpace($trimmedVal)) { $meta.Tags = @($trimmedVal -split '[,\s]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' }) } }
                     'LICENSEURI'   { $meta.LicenseUri   = $trimmedVal }
                     'PROJECTURI'   { $meta.ProjectUri   = $trimmedVal }
                     'RELEASENOTES' { $meta.ReleaseNotes = $trimmedVal }
-                    'DESCRIPTION'  {
-                        if ([string]::IsNullOrWhiteSpace($meta.Description)) {
-                            $meta.Description = $trimmedVal
-                        }
-                    }
+                    'DESCRIPTION'  { if ([string]::IsNullOrWhiteSpace($meta.Description)) { $meta.Description = $trimmedVal } }
                 }
             }
             break
@@ -3151,17 +2741,13 @@ function Get-ParsedScriptMetadata {
                 $descRaw = ($Matches[1] -replace '^(?:\s*\r?\n)+', '').TrimEnd()
                 if (-not [string]::IsNullOrWhiteSpace($descRaw)) {
                     $lines = $descRaw -split '\r?\n'
-                    $nonEmptyLines = @($lines | Where-Object { $_.Trim() -ne '' })
+                    $nonEmpty = @($lines | Where-Object { $_.Trim() -ne '' })
                     $minIndent = 0
-                    if ($nonEmptyLines.Count -gt 0) {
-                        $minIndent = ($nonEmptyLines | ForEach-Object {
-                            if ($_ -match '^(\s+)') { $Matches[1].Length } else { 0 }
-                        } | Measure-Object -Minimum).Minimum
+                    if ($nonEmpty.Count -gt 0) {
+                        $minIndent = ($nonEmpty | ForEach-Object { if ($_ -match '^(\s+)') { $Matches[1].Length } else { 0 } } | Measure-Object -Minimum).Minimum
                     }
                     if ($minIndent -gt 0) {
-                        $lines = $lines | ForEach-Object {
-                            if ($_.Length -ge $minIndent) { $_.Substring($minIndent) } else { $_.TrimStart() }
-                        }
+                        $lines = $lines | ForEach-Object { if ($_.Length -ge $minIndent) { $_.Substring($minIndent) } else { $_.TrimStart() } }
                     }
                     $meta.Description = ($lines -join "`r`n").Trim()
                     break
@@ -3169,19 +2755,13 @@ function Get-ParsedScriptMetadata {
             }
         }
     }
-
     return $meta
 }
 
 function Clear-PubMetadataFields {
     param([bool]$ApplyShareableDefaults = $false)
-
     $txtPubVersion.Text   = '1.0.0'
-    $txtPubAuthor.Text    = if (-not [string]::IsNullOrWhiteSpace($script:Config.Username)) {
-        $script:Config.Username
-    } else {
-        ''
-    }
+    $txtPubAuthor.Text    = if (-not [string]::IsNullOrWhiteSpace($script:Config.Username)) { $script:Config.Username } else { '' }
     $txtPubCompany.Text   = if ($ApplyShareableDefaults) { $script:Config.PubDefaultCompany } else { '' }
     $txtPubCopyright.Text = if ($ApplyShareableDefaults) { $script:Config.PubDefaultCopyright } else { '' }
     $txtPubDesc.Text      = ''
@@ -3192,44 +2772,25 @@ function Clear-PubMetadataFields {
 }
 
 function Import-PubTargetMetadata {
-    param(
-        [string]$TargetPath,
-        [bool]$IsScript,
-        [switch]$QuietMissing
-    )
-
+    param([string]$TargetPath, [bool]$IsScript, [switch]$QuietMissing)
     $lblPubLiveVer.Text = 'Live Gallery Version: Not checked'
     Clear-PubMetadataFields -ApplyShareableDefaults $false
-
-    if ([string]::IsNullOrWhiteSpace($TargetPath)) {
-        Clear-PubMetadataFields -ApplyShareableDefaults $true
-        return
-    }
+    if ([string]::IsNullOrWhiteSpace($TargetPath)) { Clear-PubMetadataFields -ApplyShareableDefaults $true; return }
 
     if ($IsScript) {
         if (-not (Test-Path -LiteralPath $TargetPath -PathType Leaf)) {
-            if (-not $QuietMissing) {
-                Write-PubLog "Path no longer exists on disk: $TargetPath" 'WARN'
-            }
+            if (-not $QuietMissing) { Write-PubLog "Path no longer exists on disk: $TargetPath" 'WARN' }
             return
         }
-
         try {
             $parsedMeta = Get-ParsedScriptMetadata -FilePath $TargetPath
             $foundAny   = $parsedMeta.HasScriptInfo -or $parsedMeta.HasHelpBlock -or (-not [string]::IsNullOrWhiteSpace($parsedMeta.Description))
-
             $cmdletInfo = $null
             try {
-                $cmdletInfo = if (Get-Command Test-PSScriptFileInfo -ErrorAction SilentlyContinue) {
-                    Test-PSScriptFileInfo -Path $TargetPath -ErrorAction Stop
-                } elseif (Get-Command Test-ScriptFileInfo -ErrorAction SilentlyContinue) {
-                    Test-ScriptFileInfo -Path $TargetPath -ErrorAction Stop
-                } else {
-                    $null
-                }
-            } catch {
-                $cmdletInfo = $null
-            }
+                $cmdletInfo = if (Get-Command Test-PSScriptFileInfo -ErrorAction SilentlyContinue) { Test-PSScriptFileInfo -Path $TargetPath -ErrorAction Stop }
+                elseif (Get-Command Test-ScriptFileInfo -ErrorAction SilentlyContinue) { Test-ScriptFileInfo -Path $TargetPath -ErrorAction Stop }
+                else { $null }
+            } catch { $cmdletInfo = $null }
 
             if ($foundAny -or ($null -ne $cmdletInfo)) {
                 $cmdVer   = [string](Get-SafeProp -Obj $cmdletInfo -Name 'Version' -Default '')
@@ -3242,38 +2803,16 @@ function Import-PubTargetMetadata {
                 $cmdLic   = [string](Get-SafeProp -Obj $cmdletInfo -Name 'LicenseUri' -Default '')
                 $cmdNotes = @(Get-SafeProp -Obj $cmdletInfo -Name 'ReleaseNotes' -Default @())
 
-                $verVal  = if ($parsedMeta.Version) { $parsedMeta.Version } elseif ($cmdVer) { $cmdVer } else { '1.0.0' }
-                $authVal = if ($parsedMeta.Author) { $parsedMeta.Author } elseif ($cmdAuth) { $cmdAuth } else { $script:Config.Username }
-                $compVal = if (-not [string]::IsNullOrWhiteSpace($parsedMeta.CompanyName)) {
-                    $parsedMeta.CompanyName
-                } elseif (-not [string]::IsNullOrWhiteSpace($cmdComp)) {
-                    $cmdComp
-                } else {
-                    $script:Config.PubDefaultCompany
-                }
-                $copyVal = if (-not [string]::IsNullOrWhiteSpace($parsedMeta.Copyright)) {
-                    $parsedMeta.Copyright
-                } elseif (-not [string]::IsNullOrWhiteSpace($cmdCopy)) {
-                    $cmdCopy
-                } else {
-                    $script:Config.PubDefaultCopyright
-                }
-                $descVal = if ($parsedMeta.Description) { $parsedMeta.Description } elseif ($cmdDesc) { ($cmdDesc -replace '\r?\n', "`r`n").Trim() } else { '' }
-                $tagsArr = if (@($parsedMeta.Tags).Count -gt 0) { @($parsedMeta.Tags) } elseif ($cmdTags.Count -gt 0) { $cmdTags } else { @() }
-                $projVal = if ($parsedMeta.ProjectUri) { $parsedMeta.ProjectUri } elseif ($cmdProj) { $cmdProj } else { '' }
-                $licVal  = if ($parsedMeta.LicenseUri) { $parsedMeta.LicenseUri } elseif ($cmdLic) { $cmdLic } else { '' }
-                $noteVal = if ($parsedMeta.ReleaseNotes) { $parsedMeta.ReleaseNotes } elseif ($cmdNotes.Count -gt 0) { ($cmdNotes -join "`r`n").Trim() } else { '' }
-
-                $txtPubVersion.Text   = $verVal
-                $txtPubAuthor.Text    = $authVal
-                $txtPubCompany.Text   = $compVal
-                $txtPubCopyright.Text = $copyVal
-                $txtPubDesc.Text      = $descVal
+                $txtPubVersion.Text   = if ($parsedMeta.Version) { $parsedMeta.Version } elseif ($cmdVer) { $cmdVer } else { '1.0.0' }
+                $txtPubAuthor.Text    = if ($parsedMeta.Author) { $parsedMeta.Author } elseif ($cmdAuth) { $cmdAuth } else { $script:Config.Username }
+                $txtPubCompany.Text   = if (-not [string]::IsNullOrWhiteSpace($parsedMeta.CompanyName)) { $parsedMeta.CompanyName } elseif (-not [string]::IsNullOrWhiteSpace($cmdComp)) { $cmdComp } else { $script:Config.PubDefaultCompany }
+                $txtPubCopyright.Text = if (-not [string]::IsNullOrWhiteSpace($parsedMeta.Copyright)) { $parsedMeta.Copyright } elseif (-not [string]::IsNullOrWhiteSpace($cmdCopy)) { $cmdCopy } else { $script:Config.PubDefaultCopyright }
+                $txtPubDesc.Text      = if ($parsedMeta.Description) { $parsedMeta.Description } elseif ($cmdDesc) { ($cmdDesc -replace '\r?\n', "`r`n").Trim() } else { '' }
+                $tagsArr              = if (@($parsedMeta.Tags).Count -gt 0) { @($parsedMeta.Tags) } elseif ($cmdTags.Count -gt 0) { $cmdTags } else { @() }
                 $txtPubTags.Text      = ($tagsArr -join ', ')
-                $txtPubProjUri.Text   = $projVal
-                $txtPubLicUri.Text    = $licVal
-                $txtPubNotes.Text     = $noteVal
-
+                $txtPubProjUri.Text   = if ($parsedMeta.ProjectUri) { $parsedMeta.ProjectUri } elseif ($cmdProj) { $cmdProj } else { '' }
+                $txtPubLicUri.Text    = if ($parsedMeta.LicenseUri) { $parsedMeta.LicenseUri } elseif ($cmdLic) { $cmdLic } else { '' }
+                $txtPubNotes.Text     = if ($parsedMeta.ReleaseNotes) { $parsedMeta.ReleaseNotes } elseif ($cmdNotes.Count -gt 0) { ($cmdNotes -join "`r`n").Trim() } else { '' }
                 Write-PubLog "Loaded metadata from '$(Split-Path $TargetPath -Leaf)'."
             } else {
                 Clear-PubMetadataFields -ApplyShareableDefaults $true
@@ -3283,82 +2822,36 @@ function Import-PubTargetMetadata {
             Clear-PubMetadataFields -ApplyShareableDefaults $true
             Write-PubLog "Could not read metadata from '$(Split-Path $TargetPath -Leaf)': $($_.Exception.Message)" 'WARN'
         }
-    } else {
+    }
+    else {
         if (-not (Test-Path -LiteralPath $TargetPath -PathType Container)) {
-            if (-not $QuietMissing) {
-                Write-PubLog "Folder no longer exists on disk: $TargetPath" 'WARN'
-            }
+            if (-not $QuietMissing) { Write-PubLog "Folder no longer exists on disk: $TargetPath" 'WARN' }
             return
         }
-
-        $moduleName   = Split-Path $TargetPath -Leaf
-        $manifestPath = Join-Path $TargetPath "$moduleName.psd1"
-
+        $moduleName = Split-Path $TargetPath -Leaf; $manifestPath = Join-Path $TargetPath "$moduleName.psd1"
         if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
             try {
-                $modData = $null
-                try {
-                    $modData = Import-PowerShellDataFile -Path $manifestPath -ErrorAction Stop
-                } catch {
-                    $modData = $null
-                }
-
-                $modInfo = $null
-                try {
-                    $modInfo = Test-ModuleManifest -Path $manifestPath -ErrorAction Stop
-                } catch {
-                    $modInfo = $null
-                }
-
+                $modData = $null; try { $modData = Import-PowerShellDataFile -Path $manifestPath -ErrorAction Stop } catch { }
+                $modInfo = $null; try { $modInfo = Test-ModuleManifest -Path $manifestPath -ErrorAction Stop } catch { }
                 if (($null -ne $modData) -or ($null -ne $modInfo)) {
-                    $dVer  = [string](Get-SafeProp -Obj $modData -Name 'ModuleVersion' -Default '')
-                    $iVer  = [string](Get-SafeProp -Obj $modInfo -Name 'Version' -Default '')
-                    $dAuth = [string](Get-SafeProp -Obj $modData -Name 'Author' -Default '')
-                    $iAuth = [string](Get-SafeProp -Obj $modInfo -Name 'Author' -Default '')
-                    $dComp = [string](Get-SafeProp -Obj $modData -Name 'CompanyName' -Default '')
-                    $iComp = [string](Get-SafeProp -Obj $modInfo -Name 'CompanyName' -Default '')
-                    $dCopy = [string](Get-SafeProp -Obj $modData -Name 'Copyright' -Default '')
-                    $iCopy = [string](Get-SafeProp -Obj $modInfo -Name 'Copyright' -Default '')
-                    $dDesc = [string](Get-SafeProp -Obj $modData -Name 'Description' -Default '')
-                    $iDesc = [string](Get-SafeProp -Obj $modInfo -Name 'Description' -Default '')
+                    $dVer = [string](Get-SafeProp $modData 'ModuleVersion' ''); $iVer = [string](Get-SafeProp $modInfo 'Version' '')
+                    $dAuth = [string](Get-SafeProp $modData 'Author' ''); $iAuth = [string](Get-SafeProp $modInfo 'Author' '')
+                    $dComp = [string](Get-SafeProp $modData 'CompanyName' ''); $iComp = [string](Get-SafeProp $modInfo 'CompanyName' '')
+                    $dCopy = [string](Get-SafeProp $modData 'Copyright' ''); $iCopy = [string](Get-SafeProp $modInfo 'Copyright' '')
+                    $dDesc = [string](Get-SafeProp $modData 'Description' ''); $iDesc = [string](Get-SafeProp $modInfo 'Description' '')
+                    $psData = Get-SafeProp (Get-SafeProp $modData 'PrivateData' $null) 'PSData' (Get-SafeProp (Get-SafeProp $modInfo 'PrivateData' $null) 'PSData' $null)
+                    $psTags = @(Get-SafeProp $psData 'Tags' @())
 
-                    $verVal  = if ($dVer) { $dVer } elseif ($iVer) { $iVer } else { '1.0.0' }
-                    $authVal = if ($dAuth) { $dAuth } elseif ($iAuth) { $iAuth } else { $script:Config.Username }
-                    $compVal = if (-not [string]::IsNullOrWhiteSpace($dComp)) {
-                        $dComp
-                    } elseif (-not [string]::IsNullOrWhiteSpace($iComp) -and $iComp -ne 'Unknown') {
-                        $iComp
-                    } else {
-                        $script:Config.PubDefaultCompany
-                    }
-                    $copyVal = if (-not [string]::IsNullOrWhiteSpace($dCopy)) {
-                        $dCopy
-                    } elseif (-not [string]::IsNullOrWhiteSpace($iCopy)) {
-                        $iCopy
-                    } else {
-                        $script:Config.PubDefaultCopyright
-                    }
-                    $descVal = if ($dDesc) { ($dDesc -replace '\r?\n', "`r`n").Trim() } elseif ($iDesc) { ($iDesc -replace '\r?\n', "`r`n").Trim() } else { '' }
-
-                    $dPriv  = Get-SafeProp -Obj $modData -Name 'PrivateData' -Default $null
-                    $iPriv  = Get-SafeProp -Obj $modInfo -Name 'PrivateData' -Default $null
-                    $psData = Get-SafeProp -Obj $dPriv -Name 'PSData' -Default (Get-SafeProp -Obj $iPriv -Name 'PSData' -Default $null)
-
-                    $psTags  = @(Get-SafeProp -Obj $psData -Name 'Tags' -Default @())
-                    $psProj  = [string](Get-SafeProp -Obj $psData -Name 'ProjectUri' -Default '')
-                    $psLic   = [string](Get-SafeProp -Obj $psData -Name 'LicenseUri' -Default '')
-                    $psNotes = @(Get-SafeProp -Obj $psData -Name 'ReleaseNotes' -Default @())
-
-                    $txtPubVersion.Text   = $verVal
-                    $txtPubAuthor.Text    = $authVal
-                    $txtPubCompany.Text   = $compVal
-                    $txtPubCopyright.Text = $copyVal
-                    $txtPubDesc.Text      = $descVal
+                    $txtPubVersion.Text   = if ($dVer) { $dVer } elseif ($iVer) { $iVer } else { '1.0.0' }
+                    $txtPubAuthor.Text    = if ($dAuth) { $dAuth } elseif ($iAuth) { $iAuth } else { $script:Config.Username }
+                    $txtPubCompany.Text   = if (-not [string]::IsNullOrWhiteSpace($dComp)) { $dComp } elseif (-not [string]::IsNullOrWhiteSpace($iComp) -and $iComp -ne 'Unknown') { $iComp } else { $script:Config.PubDefaultCompany }
+                    $txtPubCopyright.Text = if (-not [string]::IsNullOrWhiteSpace($dCopy)) { $dCopy } elseif (-not [string]::IsNullOrWhiteSpace($iCopy)) { $iCopy } else { $script:Config.PubDefaultCopyright }
+                    $txtPubDesc.Text      = if ($dDesc) { ($dDesc -replace '\r?\n', "`r`n").Trim() } elseif ($iDesc) { ($iDesc -replace '\r?\n', "`r`n").Trim() } else { '' }
                     $txtPubTags.Text      = if ($psTags.Count -gt 0) { ($psTags -join ', ') } else { '' }
-                    $txtPubProjUri.Text   = $psProj
-                    $txtPubLicUri.Text    = $psLic
+                    $txtPubProjUri.Text   = [string](Get-SafeProp $psData 'ProjectUri' '')
+                    $txtPubLicUri.Text    = [string](Get-SafeProp $psData 'LicenseUri' '')
+                    $psNotes              = @(Get-SafeProp $psData 'ReleaseNotes' @())
                     $txtPubNotes.Text     = if ($psNotes.Count -gt 0) { ($psNotes -join "`r`n").Trim() } else { '' }
-
                     Write-PubLog "Loaded metadata from '$moduleName.psd1'."
                 } else {
                     Clear-PubMetadataFields -ApplyShareableDefaults $true
@@ -3381,95 +2874,55 @@ function Get-PubParsedTags {
 }
 
 function Build-TopScriptInfoBlock {
-    param(
-        [Parameter(Mandatory)][System.Collections.Specialized.OrderedDictionary]$OrderedTags
-    )
-
-    $openTag  = '<#' + 'PSScriptInfo'
-    $closeTag = '#' + '>'
-
+    param([Parameter(Mandatory)][System.Collections.Specialized.OrderedDictionary]$OrderedTags)
+    $openTag = '<#' + 'PSScriptInfo'; $closeTag = '#' + '>'
     $lines = New-Object System.Collections.Generic.List[string]
     [void]$lines.Add($openTag)
-
     foreach ($key in $OrderedTags.Keys) {
         $val = [string]$OrderedTags[$key]
         if ([string]::IsNullOrWhiteSpace($val)) { continue }
         [void]$lines.Add('')
-        if ($val -match "`r?`n") {
-            [void]$lines.Add(".$key`r`n$($val.Trim())")
-        }
-        else {
-            [void]$lines.Add(".$key $($val.Trim())")
-        }
+        if ($val -match "`r?`n") { [void]$lines.Add(".$key`r`n$($val.Trim())") }
+        else { [void]$lines.Add(".$key $($val.Trim())") }
     }
-
-    [void]$lines.Add('')
-    [void]$lines.Add($closeTag)
+    [void]$lines.Add(''); [void]$lines.Add($closeTag)
     return ($lines -join "`r`n")
 }
 
 function Update-CommentHelpBlockText {
-    param(
-        [string]$ExistingBlockText,
-        [string]$IndentedDescription
-    )
-
+    param([string]$ExistingBlockText, [string]$IndentedDescription)
     $closeTag = '#' + '>'
-    if ([string]::IsNullOrWhiteSpace($ExistingBlockText)) {
-        return "<#`r`n.DESCRIPTION`r`n$IndentedDescription`r`n$closeTag"
-    }
-
+    if ([string]::IsNullOrWhiteSpace($ExistingBlockText)) { return "<#`r`n.DESCRIPTION`r`n$IndentedDescription`r`n$closeTag" }
     $body = $ExistingBlockText.Substring(2, $ExistingBlockText.Length - 4)
     if ($body -match '(?ms)^\s*\.DESCRIPTION\b') {
-        $updatedBody = [regex]::Replace(
-            $body,
-            '(?ms)(^\s*\.DESCRIPTION\b[^\r\n]*\r?\n)(.*?)(?=(?:^\s*\.[A-Z]+\b|\z))',
-            [System.Text.RegularExpressions.MatchEvaluator]{
-                param($dm)
-                $dm.Groups[1].Value + $IndentedDescription + "`r`n`r`n"
-            },
-            1
-        )
+        $updatedBody = [regex]::Replace($body, '(?ms)(^\s*\.DESCRIPTION\b[^\r\n]*\r?\n)(.*?)(?=(?:^\s*\.[A-Z]+\b|\z))',
+            [System.Text.RegularExpressions.MatchEvaluator]{ param($dm) $dm.Groups[1].Value + $IndentedDescription + "`r`n`r`n" }, 1)
         return "<#$($updatedBody.TrimEnd())`r`n$closeTag"
     }
-
     return "<#$($body.TrimEnd())`r`n`r`n.DESCRIPTION`r`n$IndentedDescription`r`n$closeTag"
 }
 
 function Sync-PubScriptMetadata {
     param([string]$FilePath)
-
-    if ([string]::IsNullOrWhiteSpace($txtPubDesc.Text)) {
-        throw 'Description cannot be empty.'
-    }
-
+    if ([string]::IsNullOrWhiteSpace($txtPubDesc.Text)) { throw 'Description cannot be empty.' }
     $rawContent = (Get-Content -Path $FilePath -Raw -Encoding UTF8) -replace "`r`n", "`n" -replace "`n", "`r`n"
     $existing   = Get-ParsedScriptMetadata -FilePath $FilePath
     $header     = Get-LeadingHeaderTokens -SourceText $rawContent
 
-    $verText     = if ([string]::IsNullOrWhiteSpace($txtPubVersion.Text)) { '1.0.0' } else { $txtPubVersion.Text.Trim() }
-    $authorText  = $txtPubAuthor.Text.Trim()
-    $companyText = $txtPubCompany.Text.Trim()
-    $copyText    = $txtPubCopyright.Text.Trim()
-    $descText    = ($txtPubDesc.Text.Trim() -replace '\r?\n', "`r`n")
-    $tagArray    = Get-PubParsedTags
-    $tagsText    = ($tagArray -join ' ')
-    $projUriText = $txtPubProjUri.Text.Trim()
-    $licUriText  = $txtPubLicUri.Text.Trim()
-    $notesText   = ($txtPubNotes.Text.Trim() -replace '\r?\n', "`r`n")
-    $guidText    = if (-not [string]::IsNullOrWhiteSpace($existing.Guid)) { $existing.Guid } else { [Guid]::NewGuid().ToString() }
+    $verText = if ([string]::IsNullOrWhiteSpace($txtPubVersion.Text)) { '1.0.0' } else { $txtPubVersion.Text.Trim() }
+    $authorText = $txtPubAuthor.Text.Trim(); $companyText = $txtPubCompany.Text.Trim(); $copyText = $txtPubCopyright.Text.Trim()
+    $descText = ($txtPubDesc.Text.Trim() -replace '\r?\n', "`r`n")
+    $tagsText = ((Get-PubParsedTags) -join ' ')
+    $projUriText = $txtPubProjUri.Text.Trim(); $licUriText = $txtPubLicUri.Text.Trim()
+    $notesText = ($txtPubNotes.Text.Trim() -replace '\r?\n', "`r`n")
+    $guidText = if (-not [string]::IsNullOrWhiteSpace($existing.Guid)) { $existing.Guid } else { [Guid]::NewGuid().ToString() }
 
-    $mergedTags = [ordered]@{}
-    $mergedTags['VERSION'] = $verText
-    $mergedTags['GUID']    = $guidText
-    $mergedTags['AUTHOR']  = $authorText
-
+    $mergedTags = [ordered]@{ 'VERSION' = $verText; 'GUID' = $guidText; 'AUTHOR' = $authorText }
     foreach ($oldKey in $existing.RawScriptInfoTags.Keys) {
         if ($oldKey -notin @('VERSION', 'GUID', 'AUTHOR', 'COMPANYNAME', 'COPYRIGHT', 'TAGS', 'LICENSEURI', 'PROJECTURI', 'RELEASENOTES', 'DESCRIPTION')) {
             $mergedTags[$oldKey] = $existing.RawScriptInfoTags[$oldKey]
         }
     }
-
     if (-not [string]::IsNullOrWhiteSpace($companyText)) { $mergedTags['COMPANYNAME']  = $companyText }
     if (-not [string]::IsNullOrWhiteSpace($copyText))    { $mergedTags['COPYRIGHT']    = $copyText }
     if (-not [string]::IsNullOrWhiteSpace($tagsText))    { $mergedTags['TAGS']         = $tagsText }
@@ -3478,30 +2931,20 @@ function Sync-PubScriptMetadata {
     if (-not [string]::IsNullOrWhiteSpace($notesText))   { $mergedTags['RELEASENOTES'] = $notesText }
 
     $topBlock = Build-TopScriptInfoBlock -OrderedTags $mergedTags
+    $indentedDesc = ((($descText -split '\r?\n') | ForEach-Object { if ([string]::IsNullOrWhiteSpace($_)) { '' } else { "    $_" } }) -join "`r`n").TrimEnd()
 
-    $indentedDesc = ((($descText -split '\r?\n') | ForEach-Object {
-        if ([string]::IsNullOrWhiteSpace($_)) { '' } else { "    $_" }
-    }) -join "`r`n").TrimEnd()
-
-    $openTag           = '<#' + 'PSScriptInfo'
-    $closeTag          = '#' + '>'
-    $existingHelpBlock = ''
-
+    $openTag = '<#' + 'PSScriptInfo'; $closeTag = '#' + '>'; $existingHelpBlock = ''
     foreach ($tok in $header.Comments) {
         $t = $tok.Text
-        if ($t.StartsWith('<#') -and (-not $t.StartsWith($openTag, [System.StringComparison]::OrdinalIgnoreCase)) -and $t.EndsWith($closeTag)) {
-            if ($t -match '(?m)^\s*\.(SYNOPSIS|DESCRIPTION|PARAMETER|EXAMPLE|INPUTS|OUTPUTS|NOTES|LINK)\b') {
-                $existingHelpBlock = $t
-                break
-            }
+        if ($t.StartsWith('<#') -and (-not $t.StartsWith($openTag, [System.StringComparison]::OrdinalIgnoreCase)) -and $t.EndsWith($closeTag) -and ($t -match '(?m)^\s*\.(SYNOPSIS|DESCRIPTION|PARAMETER|EXAMPLE|INPUTS|OUTPUTS|NOTES|LINK)\b')) {
+            $existingHelpBlock = $t; break
         }
     }
     if ([string]::IsNullOrEmpty($existingHelpBlock)) {
         foreach ($tok in $header.Comments) {
             $t = $tok.Text
             if ($t.StartsWith('<#') -and (-not $t.StartsWith($openTag, [System.StringComparison]::OrdinalIgnoreCase)) -and $t.EndsWith($closeTag)) {
-                $existingHelpBlock = $t
-                break
+                $existingHelpBlock = $t; break
             }
         }
     }
@@ -3509,23 +2952,15 @@ function Sync-PubScriptMetadata {
     $otherHeaderComments = New-Object System.Collections.Generic.List[string]
     foreach ($tok in $header.Comments) {
         $t = $tok.Text
-        if ($t.StartsWith($openTag, [System.StringComparison]::OrdinalIgnoreCase)) {
-            continue
-        }
-        if ($t -eq $existingHelpBlock) {
-            continue
-        }
+        if ($t.StartsWith($openTag, [System.StringComparison]::OrdinalIgnoreCase) -or ($t -eq $existingHelpBlock)) { continue }
         [void]$otherHeaderComments.Add($t.TrimEnd())
     }
 
     $helpBlock = Update-CommentHelpBlockText -ExistingBlockText $existingHelpBlock -IndentedDescription $indentedDesc
     $bodyCode  = $rawContent.Substring($header.HeaderEndOffset).TrimStart("`r", "`n")
-
     $headerParts = New-Object System.Collections.Generic.List[string]
     [void]$headerParts.Add($topBlock)
-    if ($otherHeaderComments.Count -gt 0) {
-        [void]$headerParts.Add(($otherHeaderComments -join "`r`n`r`n"))
-    }
+    if ($otherHeaderComments.Count -gt 0) { [void]$headerParts.Add(($otherHeaderComments -join "`r`n`r`n")) }
     [void]$headerParts.Add($helpBlock)
 
     $final = ($headerParts -join "`r`n`r`n") + "`r`n`r`n" + $bodyCode
@@ -3534,25 +2969,11 @@ function Sync-PubScriptMetadata {
 
 function Sync-PubModuleMetadata {
     param([string]$FolderPath)
-
-    if ([string]::IsNullOrWhiteSpace($txtPubDesc.Text)) {
-        throw 'Description cannot be empty.'
-    }
-
-    $moduleName   = Split-Path $FolderPath -Leaf
-    $manifestPath = Join-Path $FolderPath "$moduleName.psd1"
-    $psm1Path     = Join-Path $FolderPath "$moduleName.psm1"
-
-    $manifestParams = @{
-        Path          = $manifestPath
-        ModuleVersion = $txtPubVersion.Text.Trim()
-        Author        = $txtPubAuthor.Text.Trim()
-        Description   = $txtPubDesc.Text.Trim()
-    }
-
+    if ([string]::IsNullOrWhiteSpace($txtPubDesc.Text)) { throw 'Description cannot be empty.' }
+    $moduleName = Split-Path $FolderPath -Leaf; $manifestPath = Join-Path $FolderPath "$moduleName.psd1"; $psm1Path = Join-Path $FolderPath "$moduleName.psm1"
+    $manifestParams = @{ Path = $manifestPath; ModuleVersion = $txtPubVersion.Text.Trim(); Author = $txtPubAuthor.Text.Trim(); Description = $txtPubDesc.Text.Trim() }
     if (-not [string]::IsNullOrWhiteSpace($txtPubCompany.Text))   { $manifestParams['CompanyName']  = $txtPubCompany.Text.Trim() }
     if (-not [string]::IsNullOrWhiteSpace($txtPubCopyright.Text)) { $manifestParams['Copyright']    = $txtPubCopyright.Text.Trim() }
-
     $tagArray = Get-PubParsedTags
     if ($tagArray.Count -gt 0) { $manifestParams['Tags'] = [string[]]$tagArray }
     if (-not [string]::IsNullOrWhiteSpace($txtPubProjUri.Text)) { $manifestParams['ProjectUri']   = $txtPubProjUri.Text.Trim() }
@@ -3564,21 +2985,14 @@ function Sync-PubModuleMetadata {
         try {
             $existingData = Import-PowerShellDataFile -Path $manifestPath -ErrorAction Stop
             foreach ($expKey in @('FunctionsToExport', 'CmdletsToExport', 'AliasesToExport', 'VariablesToExport')) {
-                if ($existingData.ContainsKey($expKey) -and $null -ne $existingData[$expKey]) {
-                    $manifestParams[$expKey] = @($existingData[$expKey])
-                }
+                if ($existingData.ContainsKey($expKey) -and $null -ne $existingData[$expKey]) { $manifestParams[$expKey] = @($existingData[$expKey]) }
             }
-        }
-        catch { }
-
+        } catch { }
         Update-ModuleManifest @manifestParams -ErrorAction Stop
     } else {
         Write-PubLog "No '$moduleName.psd1' found. Creating new module manifest..."
-        if (Test-Path -LiteralPath $psm1Path -PathType Leaf) {
-            $manifestParams['RootModule'] = "$moduleName.psm1"
-        } else {
-            Write-PubLog "Warning: '$moduleName.psm1' not found in folder. Ensure RootModule is configured if needed." 'WARN'
-        }
+        if (Test-Path -LiteralPath $psm1Path -PathType Leaf) { $manifestParams['RootModule'] = "$moduleName.psm1" }
+        else { Write-PubLog "Warning: '$moduleName.psm1' not found in folder. Ensure RootModule is configured if needed." 'WARN' }
         New-ModuleManifest @manifestParams -ErrorAction Stop
     }
 }
@@ -3586,275 +3000,97 @@ function Sync-PubModuleMetadata {
 function Set-PubUiBusyState {
     param([bool]$IsBusy, [bool]$AllowCancel = $false)
     foreach ($ctrl in @($btnPubPublish, $btnPubValidate, $btnPubRepairTls, $btnPubCheckLive, $btnPubBrowse, $btnPubSaveAuthor, $btnPubSaveMeta, $btnPubBumpMajor, $btnPubBumpMinor, $btnPubBumpPatch, $rbPubScript, $rbPubModule)) {
-        $ctrl.Enabled = -not $IsBusy
+        $ctrl.IsEnabled = -not $IsBusy
     }
-    $cmbPubRecent.Enabled      = (-not $IsBusy) -and (@($script:Config.PubRecentPackages).Count -gt 0)
-    $btnPubClearRecent.Enabled = (-not $IsBusy) -and (@($script:Config.PubRecentPackages).Count -gt 0)
-    $btnPubCancel.Enabled      = $IsBusy -and $AllowCancel
+    $cmbPubRecent.IsEnabled      = (-not $IsBusy) -and (@($script:Config.PubRecentPackages).Count -gt 0)
+    $btnPubClearRecent.IsEnabled = (-not $IsBusy) -and (@($script:Config.PubRecentPackages).Count -gt 0)
+    $btnPubCancel.IsEnabled      = $IsBusy -and $AllowCancel
 }
 
 # ==============================================================================
-# 11. THEME APPLICATION & UI REFRESH HELPERS
-# ==============================================================================
-$script:CurrentPage             = 0
-$script:CurrentGalleryResults   = @()
-$script:CurrentPublishedResults = @()
-$script:CurrentLocalResults     = @()
-$script:ActiveMainTab           = 'Discover'
-$script:ActiveMySubTab          = 'Published'
-$script:PublishJob              = $null
-
-function Update-HeaderStatusBadges {
-    $userDisplay = if ([string]::IsNullOrWhiteSpace($script:Config.Username)) { 'User: (Not Set)' } else { "User: $($script:Config.Username)" }
-    $hasKey      = (Test-Path -LiteralPath $script:ApiKeyPath)
-    $keyDisplay  = if ($hasKey) { 'DPAPI Key: Saved' } else { 'DPAPI Key: None' }
-    $lblUserBadge.Text = "$userDisplay  |  $keyDisplay"
-
-    if ($hasKey) {
-        $lblApiStatus.Text = 'Status: Encrypted API key is saved on disk via Windows DPAPI.'
-        $lblPubVaultBadge.Text = 'DPAPI Vault: Encrypted key active'
-    }
-    else {
-        $lblApiStatus.Text = 'Status: No API key stored on disk.'
-        $lblPubVaultBadge.Text = 'DPAPI Vault: No saved key (set in Settings)'
-    }
-}
-
-foreach ($cb in @($cmbTheme, $cmbCategory, $cmbItemType, $cmbSort, $cmbSetScope, $cmbPubRecent, $cmbTargetLang)) {
-    Initialize-ThemedComboBox -ComboBox $cb
-}
-foreach ($grp in @($grpPubTarget, $grpPubMeta)) {
-    Initialize-ThemedGroupBox -GroupBox $grp
-}
-
-function Apply-Theme {
-    $p = Get-ThemePalette
-
-    if ($script:HasWin32 -and $form.IsHandleCreated) {
-        try { [PSGalWin32]::SetDarkTitleBar($form.Handle, $p.IsDark) } catch { }
-    }
-
-    $form.BackColor = $p.BgMain
-    $form.ForeColor = $p.FgPrimary
-
-    $pnlHeader.BackColor = $p.BgHeader
-    $pnlHeaderLeft.BackColor = $p.BgHeader
-    $pnlHeaderRight.BackColor = $p.BgHeader
-    $lblAppTitle.ForeColor = $p.FgPrimary
-    $lblThemeTitle.ForeColor = $p.FgSecondary
-
-    $lblModeBadge.BackColor = if ($script:IsAdmin) { $p.Success } else { $p.Warning }
-    $lblModeBadge.ForeColor = [Drawing.Color]::White
-
-    $pnlStatus.BackColor = $p.BgHeader
-    $lblStatus.ForeColor = $p.FgSecondary
-    $lblUserBadge.ForeColor = $p.FgSecondary
-
-    foreach ($pnl in @($pnlMain, $splitDiscover, $pnlPubSpacer)) { $pnl.BackColor = $p.BgMain }
-    foreach ($pnl in @($pnlFilter, $pnlDetails, $pnlMySubNav, $pnlPubBar, $pnlLocalBar, $pnlSettingsCard, $pnlPubLeft, $pnlPubRight, $pnlPubLogTop, $splitDiscover.Panel1, $splitDiscover.Panel2)) {
-        $pnl.BackColor = $p.BgPanel
-    }
-    $pnlPubStatusCard.BackColor = $p.BgInput
-
-    foreach ($grp in @($grpPubTarget, $grpPubMeta)) {
-        $grp.BackColor = $p.BgPanel
-        $grp.ForeColor = $p.FgPrimary
-        $grp.Invalidate()
-    }
-
-    foreach ($lbl in @($lblCat, $lblType, $lblSort, $lblPage, $lblDetTitle, $lblPubAccount, $lblSetHeader, $lblSetUser, $lblSetApi, $lblSetSavePath, $lblSetScope, $lblSetDefaultCompany, $lblSetDefaultCopyright, $chkAutoElevate, $lblPubMode, $rbPubScript, $rbPubModule, $lblPubRecent, $lblPubPath, $lblPubRepo, $lblPubVer, $lblPubAuthor, $lblPubCompany, $lblPubCopyright, $lblPubDesc, $lblPubTags, $lblPubProjUri, $lblPubLicUri, $lblPubNotes, $chkPubAutoMeta, $lblPubLogTitle)) {
-        $lbl.ForeColor = $p.FgPrimary
-    }
-    foreach ($lbl in @($lblDetMeta, $lblApiStatus, $lblPathsInfo, $lblPubUploadState, $lblPubVaultBadge, $lblPubLiveVer)) {
-        $lbl.ForeColor = $p.FgSecondary
-    }
-
-    foreach ($tb in @($txtSearch, $txtDetBody, $txtPubUser, $txtSetUser, $txtSetApiKey, $txtSetSavePath, $txtSetDefaultCompany, $txtSetDefaultCopyright, $txtPubPath, $txtPubRepo, $txtPubVersion, $txtPubAuthor, $txtPubCompany, $txtPubCopyright, $txtPubDesc, $txtPubTags, $txtPubProjUri, $txtPubLicUri, $txtPubNotes)) {
-        $tb.BackColor = $p.BgInput
-        $tb.ForeColor = $p.FgPrimary
-    }
-    $txtPubLog.BackColor = $p.BgLog
-    $txtPubLog.ForeColor = $p.FgPrimary
-
-    foreach ($cb in @($cmbTheme, $cmbCategory, $cmbItemType, $cmbSort, $cmbSetScope, $cmbPubRecent, $cmbTargetLang)) {
-        $cb.BackColor = $p.BgInput
-        $cb.ForeColor = $p.FgPrimary
-        if ($script:HasWin32 -and $cb.IsHandleCreated) {
-            try {
-                $subApp = if ($p.IsDark) { 'DarkMode_CFD' } else { 'Explorer' }
-                [void][PSGalWin32]::SetWindowTheme($cb.Handle, $subApp, $null)
-            }
-            catch { }
-        }
-        $cb.Invalidate()
-    }
-
-    foreach ($btn in @($btnSearch, $btnInstallPkg, $btnRefreshPub, $btnScanLocal, $btnSaveSettings, $btnPubPublish)) {
-        $btn.FlatStyle = 'Flat'
-        $btn.BackColor = $p.Accent
-        $btn.ForeColor = [Drawing.Color]::White
-        $btn.FlatAppearance.BorderSize = 0
-        $btn.FlatAppearance.MouseOverBackColor = $p.AccentHover
-    }
-
-    foreach ($btn in @($btnPrevPage, $btnNextPage, $btnDownloadPkg, $btnViewCode, $btnTranslate, $btnPubDownload, $btnPubInspect, $btnPubOpenWeb, $btnCheckUpdates, $btnUpdateLocal, $btnOpenLocalFolder, $btnEditLocal, $btnLocalShortcut, $btnToggleApi, $btnOpenApiKeysPage, $btnBrowseSave, $btnElevateNow, $btnShortcutDlgTop, $btnOpenShortcutTool, $btnPubClearRecent, $btnPubBrowse, $btnPubBumpMajor, $btnPubBumpMinor, $btnPubBumpPatch, $btnPubSaveAuthor, $btnPubSaveMeta, $btnPubCheckLive, $btnPubValidate, $btnPubRepairTls, $btnPubCancel, $btnPubClearLog)) {
-        $btn.FlatStyle = 'Flat'
-        $btn.BackColor = $p.BtnSecondary
-        $btn.ForeColor = $p.FgPrimary
-        $btn.FlatAppearance.BorderColor = $p.Border
-        $btn.FlatAppearance.BorderSize = 1
-        $btn.FlatAppearance.MouseOverBackColor = $p.BtnSecHover
-    }
-
-    foreach ($btn in @($btnPubUnlist, $btnUninstallLocal, $btnClearApi)) {
-        $btn.FlatStyle = 'Flat'
-        $btn.BackColor = $p.BtnSecondary
-        $btn.ForeColor = $p.Danger
-        $btn.FlatAppearance.BorderColor = $p.Danger
-        $btn.FlatAppearance.BorderSize = 1
-        $btn.FlatAppearance.MouseOverBackColor = $p.BtnSecHover
-    }
-
-    $ctxLocalMenu.BackColor = $p.BgPanel
-    $ctxLocalMenu.ForeColor = $p.FgPrimary
-    foreach ($mi in $ctxLocalMenu.Items) {
-        $mi.BackColor = $p.BgPanel
-        $mi.ForeColor = if ($mi -eq $mnuLocalUninstall) { $p.Danger } else { $p.FgPrimary }
-    }
-
-    $navMap = @{ 'Discover' = $btnNavDiscover; 'MyScripts' = $btnNavMyScripts; 'Publish' = $btnNavPublish; 'Settings' = $btnNavSettings }
-    foreach ($key in $navMap.Keys) {
-        $b = $navMap[$key]
-        $b.FlatStyle = 'Flat'
-        if ($script:ActiveMainTab -eq $key) {
-            $b.BackColor = $p.Accent; $b.ForeColor = [Drawing.Color]::White; $b.FlatAppearance.BorderSize = 0
-        }
-        else {
-            $b.BackColor = $p.BtnSecondary; $b.ForeColor = $p.FgPrimary; $b.FlatAppearance.BorderColor = $p.Border; $b.FlatAppearance.BorderSize = 1
-        }
-    }
-
-    $subMap = @{ 'Published' = $btnSubPublished; 'Local' = $btnSubLocal }
-    foreach ($key in $subMap.Keys) {
-        $b = $subMap[$key]
-        $b.FlatStyle = 'Flat'
-        if ($script:ActiveMySubTab -eq $key) {
-            $b.BackColor = $p.Accent; $b.ForeColor = [Drawing.Color]::White; $b.FlatAppearance.BorderSize = 0
-        }
-        else {
-            $b.BackColor = $p.BtnSecondary; $b.ForeColor = $p.FgPrimary; $b.FlatAppearance.BorderColor = $p.Border; $b.FlatAppearance.BorderSize = 1
-        }
-    }
-
-    foreach ($dgv in @($dgvGallery, $dgvPublished, $dgvLocal)) {
-        $dgv.BackgroundColor = $p.BgGrid
-        $dgv.GridColor = $p.Border
-        $dgv.DefaultCellStyle.BackColor = $p.BgGrid
-        $dgv.DefaultCellStyle.ForeColor = $p.FgPrimary
-        $dgv.DefaultCellStyle.SelectionBackColor = $p.BgSelection
-        $dgv.DefaultCellStyle.SelectionForeColor = $p.FgPrimary
-        $dgv.AlternatingRowsDefaultCellStyle.BackColor = $p.BgGridAlt
-        $dgv.AlternatingRowsDefaultCellStyle.ForeColor = $p.FgPrimary
-        $dgv.ColumnHeadersDefaultCellStyle.BackColor = $p.BgGridHeader
-        $dgv.ColumnHeadersDefaultCellStyle.ForeColor = $p.FgPrimary
-        $dgv.ColumnHeadersDefaultCellStyle.SelectionBackColor = $p.BgGridHeader
-        $dgv.ColumnHeadersDefaultCellStyle.SelectionForeColor = $p.FgPrimary
-        $dgv.ColumnHeadersDefaultCellStyle.Font = $fontUiBold
-    }
-
-    Update-HeaderStatusBadges
-}
-
-function Switch-MainTab {
-    param([ValidateSet('Discover', 'MyScripts', 'Publish', 'Settings')][string]$TabName)
-    $script:ActiveMainTab = $TabName
-    $viewDiscover.Visible  = ($TabName -eq 'Discover')
-    $viewMyScripts.Visible = ($TabName -eq 'MyScripts')
-    $viewPublish.Visible   = ($TabName -eq 'Publish')
-    $viewSettings.Visible  = ($TabName -eq 'Settings')
-    Apply-Theme
-}
-
-function Switch-MySubTab {
-    param([ValidateSet('Published', 'Local')][string]$SubName)
-    $script:ActiveMySubTab = $SubName
-    $subViewPublished.Visible = ($SubName -eq 'Published')
-    $subViewLocal.Visible     = ($SubName -eq 'Local')
-    Apply-Theme
-}
-
-# ==============================================================================
-# 12. GALLERY DISCOVERY, INSPECT, INSTALL, DOWNLOAD & LOCAL OPERATIONS
+# 10. GALLERY DISCOVERY, INSPECT, INSTALL, DOWNLOAD & LOCAL OPERATIONS
 # ==============================================================================
 function Show-CodeInspectorDialog {
     param([string]$PackageId, [string]$Version, [string]$CodeText)
-    $p = Get-ThemePalette
+    $useDark = Resolve-UseDarkMode -Mode $script:Config.ThemeMode
 
-    $dlg = New-Object Windows.Forms.Form
-    $dlg.SuspendLayout()
-    $dlg.AutoScaleDimensions = New-Object Drawing.SizeF(96, 96)
-    $dlg.AutoScaleMode = [Windows.Forms.AutoScaleMode]::Dpi
-    $dlg.Text = "Code Inspector - $PackageId v$Version"
-    $dlg.Size = New-Object Drawing.Size(920, 680)
-    $dlg.MinimumSize = New-Object Drawing.Size(560, 420)
-    $dlg.StartPosition = 'CenterParent'
-    $dlg.BackColor = $p.BgMain
-    $dlg.ForeColor = $p.FgPrimary
-    $dlg.Add_Load({
-        $wa   = [System.Windows.Forms.Screen]::FromControl($dlg).WorkingArea
-        $maxW = [Math]::Max(560, $wa.Width - 20)
-        $maxH = [Math]::Max(420, $wa.Height - 20)
-        $dlg.Size = New-Object Drawing.Size([Math]::Min($dlg.Width, $maxW), [Math]::Min($dlg.Height, $maxH))
+    $inspXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:pm="clr-namespace:PSGalSuite;assembly=$themeAsm"
+        Title="Code Inspector" Width="940" Height="700" MinWidth="560" MinHeight="420"
+        WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" SnapsToDevicePixels="True">
+    <Window.Resources>
+        <pm:ThemeManager x:Key="Theme"/>
+        <Style TargetType="{x:Type ScrollBar}">
+            <Setter Property="Width" Value="8"/><Setter Property="MinWidth" Value="8"/><Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="{x:Type ScrollBar}"><Grid Background="Transparent" Margin="1,2"><Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="{x:Type Thumb}"><Border Background="{Binding ScrollThumbBrush, Source={StaticResource Theme}}" CornerRadius="4"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track></Grid></ControlTemplate></Setter.Value></Setter>
+        </Style>
+        <Style x:Key="CPrimaryBtn" TargetType="Button">
+            <Setter Property="Background" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/><Setter Property="Foreground" Value="{Binding AccentTextBrush, Source={StaticResource Theme}}"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Padding" Value="15,7"/><Setter Property="Cursor" Value="Hand"/><Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter>
+            <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{Binding AccentHoverBrush, Source={StaticResource Theme}}"/></Trigger></Style.Triggers>
+        </Style>
+        <Style x:Key="CSecondaryBtn" TargetType="Button">
+            <Setter Property="Background" Value="{Binding CardBrush, Source={StaticResource Theme}}"/><Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/><Setter Property="BorderBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="12,6"/><Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter>
+            <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{Binding CardHoverBrush, Source={StaticResource Theme}}"/></Trigger></Style.Triggers>
+        </Style>
+    </Window.Resources>
+    <Window.Background><Binding Path="BgBrush" Source="{StaticResource Theme}"/></Window.Background>
+    <Window.Foreground><Binding Path="TextBrush" Source="{StaticResource Theme}"/></Window.Foreground>
+    <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <Border Grid.Row="0" Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="0,0,0,1" Padding="14,10">
+            <StackPanel Orientation="Horizontal">
+                <Button x:Name="btnCopyCode" Content="Copy All Code" Style="{StaticResource CPrimaryBtn}" Width="130" Margin="0,0,10,0"/>
+                <Button x:Name="btnSaveCodeAs" Content="Save As .ps1..." Style="{StaticResource CSecondaryBtn}" Width="125"/>
+            </StackPanel>
+        </Border>
+        <TextBox x:Name="txtCode" Grid.Row="1" Margin="14" IsReadOnly="True" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                 FontFamily="Consolas" FontSize="12.5" Background="{Binding LogBrush, Source={StaticResource Theme}}" Foreground="{Binding TextBrush, Source={StaticResource Theme}}"
+                 BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" Padding="12"/>
+    </Grid>
+</Window>
+"@
+
+    [xml]$ixml = $inspXaml
+    $dlg = [System.Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader($ixml)))
+    $dlg.Owner = $window
+    $dlg.Title = "Code Inspector - $PackageId v$Version"
+    $dlg.Resources['Theme'].Configure($useDark, $script:IsAdmin)
+
+    $txtCode = $dlg.FindName('txtCode'); $btnCopyCode = $dlg.FindName('btnCopyCode'); $btnSaveCodeAs = $dlg.FindName('btnSaveCodeAs')
+    $txtCode.Text = $CodeText
+
+    $dlg.Add_SourceInitialized({
+        $ihwnd = (New-Object System.Windows.Interop.WindowInteropHelper($dlg)).Handle
+        if ($ihwnd -ne [IntPtr]::Zero) { [PSGalSuite.NativeMethods]::ApplyWindowChromeAttributes($ihwnd, $useDark) }
+        $wa = [System.Windows.SystemParameters]::WorkArea
+        $dlg.MaxWidth = [Math]::Max(560, $wa.Width - 20); $dlg.MaxHeight = [Math]::Max(420, $wa.Height - 20)
+        if ($dlg.Height -gt $dlg.MaxHeight) { $dlg.Height = $dlg.MaxHeight }
+        if ($dlg.Width -gt $dlg.MaxWidth)   { $dlg.Width = $dlg.MaxWidth }
     })
-    $dlg.Add_Shown({
-        if ($script:HasWin32) {
-            try { [PSGalWin32]::SetDarkTitleBar($dlg.Handle, $p.IsDark) } catch { }
-        }
+
+    $btnCopyCode.Add_Click({
+        [System.Windows.Clipboard]::SetText($txtCode.Text)
+        [System.Windows.MessageBox]::Show($dlg, 'Code copied to clipboard.', 'Copied', 'OK', 'Information') | Out-Null
     })
-
-    $topBar = New-Object Windows.Forms.Panel
-    $topBar.Dock = 'Top'; $topBar.Height = 46; $topBar.BackColor = $p.BgHeader; $topBar.Padding = New-Object Windows.Forms.Padding(12, 8, 12, 8)
-    $dlg.Controls.Add($topBar)
-
-    $txtCode = New-Object Windows.Forms.TextBox
-    $txtCode.Multiline = $true; $txtCode.ReadOnly = $true; $txtCode.ScrollBars = 'Both'; $txtCode.WordWrap = $false
-    $txtCode.Dock = 'Fill'; $txtCode.Font = $fontMono; $txtCode.BackColor = $p.BgInput; $txtCode.ForeColor = $p.FgPrimary; $txtCode.Text = $CodeText
-    $dlg.Controls.Add($txtCode)
-
-    $btnCopyCode = New-Object Windows.Forms.Button
-    $btnCopyCode.Text = 'Copy All Code'; $btnCopyCode.Font = $fontUiBold; $btnCopyCode.Size = New-Object Drawing.Size(130, 30); $btnCopyCode.Location = New-Object Drawing.Point(12, 8)
-    $btnCopyCode.FlatStyle = 'Flat'; $btnCopyCode.BackColor = $p.Accent; $btnCopyCode.ForeColor = [Drawing.Color]::White; $btnCopyCode.FlatAppearance.BorderSize = 0
-    $btnCopyCode.Tag = $txtCode
-    $btnCopyCode.Add_Click({ param($s, $e) [Windows.Forms.Clipboard]::SetText($s.Tag.Text); [Windows.Forms.MessageBox]::Show('Code copied to clipboard.', 'Copied', 'OK', 'Information') | Out-Null })
-    $topBar.Controls.Add($btnCopyCode)
-
-    $btnSaveCodeAs = New-Object Windows.Forms.Button
-    $btnSaveCodeAs.Text = 'Save As .ps1...'; $btnSaveCodeAs.Size = New-Object Drawing.Size(125, 30); $btnSaveCodeAs.Location = New-Object Drawing.Point(152, 8)
-    $btnSaveCodeAs.FlatStyle = 'Flat'; $btnSaveCodeAs.BackColor = $p.BtnSecondary; $btnSaveCodeAs.ForeColor = $p.FgPrimary; $btnSaveCodeAs.FlatAppearance.BorderColor = $p.Border
-    $btnSaveCodeAs.Tag = @{ Box = $txtCode; Id = $PackageId }
     $btnSaveCodeAs.Add_Click({
-        param($s, $e)
-        $sfd = New-Object Windows.Forms.SaveFileDialog
-        $sfd.Filter = 'PowerShell Script (*.ps1)|*.ps1|All Files (*.*)|*.*'
-        $sfd.FileName = "$($s.Tag.Id).ps1"
-        if ($sfd.ShowDialog() -eq 'OK') {
-            Set-Content -LiteralPath $sfd.FileName -Value $s.Tag.Box.Text -Encoding UTF8
-            [Windows.Forms.MessageBox]::Show("Saved to $($sfd.FileName)", 'Saved', 'OK', 'Information') | Out-Null
+        $sfd = New-Object Microsoft.Win32.SaveFileDialog
+        $sfd.Filter = 'PowerShell Script (*.ps1)|*.ps1|All Files (*.*)|*.*'; $sfd.FileName = "$PackageId.ps1"
+        if ($sfd.ShowDialog($dlg) -eq $true) {
+            Set-Content -LiteralPath $sfd.FileName -Value $txtCode.Text -Encoding UTF8
+            [System.Windows.MessageBox]::Show($dlg, "Saved to $($sfd.FileName)", 'Saved', 'OK', 'Information') | Out-Null
         }
     })
-    $topBar.Controls.Add($btnSaveCodeAs)
-
-    $txtCode.BringToFront()
-    $dlg.ResumeLayout($false)
-    $dlg.PerformLayout()
-    [void]$dlg.ShowDialog($form)
+    [void]$dlg.ShowDialog()
 }
 
 function Invoke-InspectPackageCode {
     param([PSCustomObject]$Pkg)
     if ($null -eq $Pkg) { return }
-
-    $lblStatus.Text = "Downloading package archive to inspect $($Pkg.Id) v$($Pkg.Version)..."
+    Set-Status -Message "Downloading package archive to inspect $($Pkg.Id) v$($Pkg.Version)..." -Level 'Info'
     $work = {
         param($id, $ver)
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -3876,19 +3112,16 @@ function Invoke-InspectPackageCode {
             }
             return $sb.ToString()
         }
-        finally {
-            if (Test-Path -LiteralPath $tmpDir) { Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }
-        }
+        finally { if (Test-Path -LiteralPath $tmpDir) { Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue } }
     }
-
     Invoke-AsyncTask -Work $work -ArgumentList @($Pkg.Id, $Pkg.Version) -State @{ Pkg = $Pkg } -OnComplete {
         param($res, $err, $state)
         if ($err) {
-            $lblStatus.Text = "Inspection failed: $err"
-            [Windows.Forms.MessageBox]::Show("Could not inspect package code:`n$err", 'Error', 'OK', 'Error') | Out-Null
+            Set-Status -Message "Inspection failed: $err" -Level 'Error'
+            [System.Windows.MessageBox]::Show($window, "Could not inspect package code:`n$err", 'Error', 'OK', 'Error') | Out-Null
             return
         }
-        $lblStatus.Text = "Loaded source code for $($state.Pkg.Id) v$($state.Pkg.Version)."
+        Set-Status -Message "Loaded source code for $($state.Pkg.Id) v$($state.Pkg.Version)." -Level 'Success'
         Show-CodeInspectorDialog -PackageId $state.Pkg.Id -Version $state.Pkg.Version -CodeText ($res | Out-String)
     }
 }
@@ -3899,11 +3132,10 @@ function Invoke-InstallPackage {
     param([PSCustomObject]$Pkg)
     if ($null -eq $Pkg) { return }
     $scope = Get-EffectiveScope
-    if ([Windows.Forms.MessageBox]::Show("Install $($Pkg.Type) '$($Pkg.Id)' (v$($Pkg.Version)) to your computer?`n`nTarget Scope: $scope", 'Confirm Installation', 'YesNo', 'Question') -ne 'Yes') { return }
+    if ([System.Windows.MessageBox]::Show($window, "Install $($Pkg.Type) '$($Pkg.Id)' (v$($Pkg.Version)) to your computer?`n`nTarget Scope: $scope", 'Confirm Installation', 'YesNo', 'Question') -ne 'Yes') { return }
 
-    $lblStatus.Text = "Installing $($Pkg.Type) '$($Pkg.Id)' ($scope)..."
-    $btnInstallPkg.Enabled = $false
-
+    Set-Status -Message "Installing $($Pkg.Type) '$($Pkg.Id)' ($scope)..." -Level 'Info'
+    $btnInstallPkg.IsEnabled = $false
     $work = {
         param($id, $type, $targetScope)
         $ConfirmPreference = 'None'; $ProgressPreference = 'SilentlyContinue'
@@ -3912,74 +3144,50 @@ function Invoke-InstallPackage {
             Install-PackageProvider -Name NuGet -MinimumVersion '2.8.5.201' -Force -Scope CurrentUser -ErrorAction Stop | Out-Null
         }
         if ($type -eq 'Script') {
-            $installParams = @{ Name = $id; Scope = $targetScope; Force = $true; ErrorAction = 'Stop' }
-            $cmdMeta = Get-Command Install-Script -ErrorAction SilentlyContinue
-            if ($null -ne $cmdMeta -and $cmdMeta.Parameters.ContainsKey('AcceptLicense')) {
-                $installParams['AcceptLicense'] = $true
-            }
-            Install-Script @installParams
+            $p = @{ Name = $id; Scope = $targetScope; Force = $true; ErrorAction = 'Stop' }
+            $m = Get-Command Install-Script -ErrorAction SilentlyContinue
+            if ($null -ne $m -and $m.Parameters.ContainsKey('AcceptLicense')) { $p['AcceptLicense'] = $true }
+            Install-Script @p
         }
         else {
-            $installParams = @{ Name = $id; Scope = $targetScope; Force = $true; AllowClobber = $true; ErrorAction = 'Stop' }
-            $cmdMeta = Get-Command Install-Module -ErrorAction SilentlyContinue
-            if ($null -ne $cmdMeta -and $cmdMeta.Parameters.ContainsKey('AcceptLicense')) {
-                $installParams['AcceptLicense'] = $true
-            }
-            Install-Module @installParams
+            $p = @{ Name = $id; Scope = $targetScope; Force = $true; AllowClobber = $true; ErrorAction = 'Stop' }
+            $m = Get-Command Install-Module -ErrorAction SilentlyContinue
+            if ($null -ne $m -and $m.Parameters.ContainsKey('AcceptLicense')) { $p['AcceptLicense'] = $true }
+            Install-Module @p
         }
         return "Successfully installed $type '$id' ($targetScope)."
     }
-
     Invoke-AsyncTask -Work $work -ArgumentList @($Pkg.Id, $Pkg.Type, $scope) -OnComplete {
         param($res, $err, $state)
-        $btnInstallPkg.Enabled = $true
+        $btnInstallPkg.IsEnabled = ($null -ne $dgvGallery.SelectedItem)
         if ($err) {
-            $lblStatus.Text = "Install failed: $err"
-            [Windows.Forms.MessageBox]::Show("Installation failed:`n$err", 'Install Error', 'OK', 'Error') | Out-Null
+            Set-Status -Message "Install failed: $err" -Level 'Error'
+            [System.Windows.MessageBox]::Show($window, "Installation failed:`n$err", 'Install Error', 'OK', 'Error') | Out-Null
         }
         else {
             $msg = ($res | Out-String).Trim()
-            $lblStatus.Text = $msg
+            Set-Status -Message $msg -Level 'Success'
             $script:CurrentLocalResults = @()
-            if ($script:ActiveMainTab -eq 'MyScripts' -and $script:ActiveMySubTab -eq 'Local') {
-                Invoke-ScanLocalPackages
-            }
-            [Windows.Forms.MessageBox]::Show($msg, 'Installation Complete', 'OK', 'Information') | Out-Null
+            if ($script:ActiveMainTab -eq 'MyScripts' -and $script:ActiveMySubTab -eq 'Local') { Invoke-ScanLocalPackages }
+            [System.Windows.MessageBox]::Show($window, $msg, 'Installation Complete', 'OK', 'Information') | Out-Null
         }
     }
 }
 
 function Invoke-DownloadPackage {
-    param(
-        [PSCustomObject]$Pkg,
-        [switch]$ChooseFolder
-    )
+    param([PSCustomObject]$Pkg, [switch]$ChooseFolder)
     if ($null -eq $Pkg) { return }
-
-    $rawDefault = if ([string]::IsNullOrWhiteSpace($script:Config.DefaultSavePath)) {
-        Join-Path $HOME 'Downloads\PSGallery'
-    }
-    else {
-        [Environment]::ExpandEnvironmentVariables($script:Config.DefaultSavePath.Trim())
-    }
-
-    $dest      = $rawDefault
-    $askFolder = $ChooseFolder -or (([System.Windows.Forms.Control]::ModifierKeys -band [System.Windows.Forms.Keys]::Shift) -eq [System.Windows.Forms.Keys]::Shift)
-
-    if ($askFolder -or [string]::IsNullOrWhiteSpace($dest)) {
-        $fbd = New-Object Windows.Forms.FolderBrowserDialog
-        $fbd.Description = "Choose destination folder to download $($Pkg.Id)"
-        if (-not [string]::IsNullOrWhiteSpace($dest) -and (Test-Path -LiteralPath $dest)) {
-            $fbd.SelectedPath = $dest
-        }
-        if ($fbd.ShowDialog() -ne 'OK') { return }
-        $dest = $fbd.SelectedPath
+    $rawDefault = if ([string]::IsNullOrWhiteSpace($script:Config.DefaultSavePath)) { Join-Path $HOME 'Downloads\PSGallery' } else { [Environment]::ExpandEnvironmentVariables($script:Config.DefaultSavePath.Trim()) }
+    $dest = $rawDefault
+    $shiftDown = ([System.Windows.Input.Keyboard]::Modifiers -band [System.Windows.Input.ModifierKeys]::Shift) -eq [System.Windows.Input.ModifierKeys]::Shift
+    if ($ChooseFolder -or $shiftDown -or [string]::IsNullOrWhiteSpace($dest)) {
+        $chosen = Select-FolderPathDialog -Title "Choose destination folder to download $($Pkg.Id)" -InitialPath $dest -Owner $window
+        if ([string]::IsNullOrWhiteSpace($chosen)) { return }
+        $dest = $chosen
     }
 
-    $lblStatus.Text = "Downloading $($Pkg.Type) '$($Pkg.Id)' to $dest..."
-    $btnDownloadPkg.Enabled = $false
-    $btnPubDownload.Enabled = $false
-
+    Set-Status -Message "Downloading $($Pkg.Type) '$($Pkg.Id)' to $dest..." -Level 'Info'
+    $btnDownloadPkg.IsEnabled = $false; $btnPubDownload.IsEnabled = $false
     $work = {
         param($id, $type, $saveDir)
         $ConfirmPreference = 'None'; $ProgressPreference = 'SilentlyContinue'
@@ -3989,37 +3197,31 @@ function Invoke-DownloadPackage {
             Install-PackageProvider -Name NuGet -MinimumVersion '2.8.5.201' -Force -Scope CurrentUser -ErrorAction Stop | Out-Null
         }
         if ($type -eq 'Script') {
-            $saveParams = @{ Name = $id; Path = $saveDir; Force = $true; ErrorAction = 'Stop' }
-            $cmdMeta = Get-Command Save-Script -ErrorAction SilentlyContinue
-            if ($null -ne $cmdMeta -and $cmdMeta.Parameters.ContainsKey('AcceptLicense')) {
-                $saveParams['AcceptLicense'] = $true
-            }
-            Save-Script @saveParams
+            $p = @{ Name = $id; Path = $saveDir; Force = $true; ErrorAction = 'Stop' }
+            $m = Get-Command Save-Script -ErrorAction SilentlyContinue
+            if ($null -ne $m -and $m.Parameters.ContainsKey('AcceptLicense')) { $p['AcceptLicense'] = $true }
+            Save-Script @p
             return (Join-Path $saveDir "$id.ps1")
         }
         else {
-            $saveParams = @{ Name = $id; Path = $saveDir; Force = $true; ErrorAction = 'Stop' }
-            $cmdMeta = Get-Command Save-Module -ErrorAction SilentlyContinue
-            if ($null -ne $cmdMeta -and $cmdMeta.Parameters.ContainsKey('AcceptLicense')) {
-                $saveParams['AcceptLicense'] = $true
-            }
-            Save-Module @saveParams
+            $p = @{ Name = $id; Path = $saveDir; Force = $true; ErrorAction = 'Stop' }
+            $m = Get-Command Save-Module -ErrorAction SilentlyContinue
+            if ($null -ne $m -and $m.Parameters.ContainsKey('AcceptLicense')) { $p['AcceptLicense'] = $true }
+            Save-Module @p
             return (Join-Path $saveDir $id)
         }
     }
-
     Invoke-AsyncTask -Work $work -ArgumentList @($Pkg.Id, $Pkg.Type, $dest) -State @{ Pkg = $Pkg; Dest = $dest } -OnComplete {
         param($res, $err, $state)
-        $btnDownloadPkg.Enabled = ($dgvGallery.SelectedRows.Count -gt 0)
-        $btnPubDownload.Enabled = $true
+        $btnDownloadPkg.IsEnabled = ($null -ne $dgvGallery.SelectedItem); $btnPubDownload.IsEnabled = $true
         if ($err) {
-            $lblStatus.Text = "Download failed: $err"
-            [Windows.Forms.MessageBox]::Show("Download failed:`n$err", 'Download Error', 'OK', 'Error') | Out-Null
+            Set-Status -Message "Download failed: $err" -Level 'Error'
+            [System.Windows.MessageBox]::Show($window, "Download failed:`n$err", 'Download Error', 'OK', 'Error') | Out-Null
         }
         else {
-            $savedLocation = ($res | Out-String).Trim()
-            $lblStatus.Text = "Downloaded to $savedLocation"
-            if ([Windows.Forms.MessageBox]::Show("Downloaded '$($state.Pkg.Id)' to:`n$savedLocation`n`nOpen folder in File Explorer?", 'Download Complete', 'YesNo', 'Information') -eq 'Yes') {
+            $savedLoc = ($res | Out-String).Trim()
+            Set-Status -Message "Downloaded to $savedLoc" -Level 'Success'
+            if ([System.Windows.MessageBox]::Show($window, "Downloaded '$($state.Pkg.Id)' to:`n$savedLoc`n`nOpen folder in File Explorer?", 'Download Complete', 'YesNo', 'Information') -eq 'Yes') {
                 Start-Process explorer.exe -ArgumentList "`"$($state.Dest)`""
             }
         }
@@ -4042,15 +3244,14 @@ function Invoke-GallerySearch {
     $pageSize = [int]$script:Config.PageSize
     $skip     = $script:CurrentPage * $pageSize
 
-    $lblStatus.Text = "Searching PowerShell Gallery ($category | $itemType | Page $($script:CurrentPage + 1))..."
-    $btnSearch.Enabled = $false; $btnPrevPage.Enabled = $false; $btnNextPage.Enabled = $false
+    Set-Status -Message "Searching PowerShell Gallery ($category | $itemType | Page $($script:CurrentPage + 1))..." -Level 'Info'
+    $btnSearch.IsEnabled = $false; $btnPrevPage.IsEnabled = $false; $btnNextPage.IsEnabled = $false
     $parserCode = $script:ODataParserBlock.ToString()
 
     $work = {
         param($cat, $type, $sort, $search, $top, $skipCount, $parserScript)
         . ([scriptblock]::Create($parserScript))
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-
         $filters = New-Object System.Collections.Generic.List[string]
         $filters.Add('IsLatestVersion eq true')
         if ($type -eq 'Scripts') { $filters.Add("substringof('PSScript', Tags)") }
@@ -4065,59 +3266,39 @@ function Invoke-GallerySearch {
         }
         $orderBy = switch ($sort) { 'Recently Updated' { 'Published desc' } 'Name (A-Z)' { 'Id asc' } default { 'DownloadCount desc' } }
         $uri     = "https://www.powershellgallery.com/api/v2/Packages()?`$filter=$([uri]::EscapeDataString($filters -join ' and '))&`$orderby=$([uri]::EscapeDataString($orderBy))&`$top=$top&`$skip=$skipCount"
-        $headers = @{ 'Cache-Control' = 'no-cache'; 'Pragma' = 'no-cache' }
-        $resp    = Invoke-RestMethod -Uri $uri -Method Get -Headers $headers -TimeoutSec 25 -ErrorAction Stop
+        $resp    = Invoke-RestMethod -Uri $uri -Method Get -Headers @{ 'Cache-Control' = 'no-cache'; 'Pragma' = 'no-cache' } -TimeoutSec 25 -ErrorAction Stop
         return @(ConvertFrom-GalleryFeed -RawResponse $resp)
     }
 
     Invoke-AsyncTask -Work $work -ArgumentList @($category, $itemType, $sortMode, $queryTxt, $pageSize, $skip, $parserCode) -State @{ PageSize = $pageSize; Gen = $currentGen; ParserCode = $parserCode } -OnComplete {
         param($res, $err, $state)
         if ($state.Gen -ne $script:SearchGeneration) { return }
-
-        $btnSearch.Enabled = $true
+        $btnSearch.IsEnabled = $true
         $lblPage.Text = "Page $($script:CurrentPage + 1)"
-        $btnPrevPage.Enabled = ($script:CurrentPage -gt 0)
+        $btnPrevPage.IsEnabled = ($script:CurrentPage -gt 0)
 
         if ($err) {
-            $lblStatus.Text = "Search error: $err"
-            [Windows.Forms.MessageBox]::Show("Failed to query PowerShell Gallery:`n$err", 'Gallery Error', 'OK', 'Error') | Out-Null
+            Set-Status -Message "Search error: $err" -Level 'Error'
+            [System.Windows.MessageBox]::Show($window, "Failed to query PowerShell Gallery:`n$err", 'Gallery Error', 'OK', 'Error') | Out-Null
             return
         }
 
         $items = @($res | Where-Object { $null -ne $_ })
         $uncachedIds = New-Object System.Collections.Generic.List[string]
-
         foreach ($item in $items) {
             if ($script:DownloadCountCache.ContainsKey($item.Id)) {
                 $cached = $script:DownloadCountCache[$item.Id]
                 $item.Downloads        = [long]$cached.TotalDownloads
                 $item.VersionDownloads = [long]$cached.LatestVersionDownloads
             }
-            else {
-                [void]$uncachedIds.Add($item.Id)
-            }
+            else { [void]$uncachedIds.Add($item.Id) }
         }
 
         $script:CurrentGalleryResults = $items
-        $btnNextPage.Enabled = ($items.Count -ge $state.PageSize)
-
-        $dgvGallery.Columns.Clear(); $dgvGallery.Rows.Clear()
-        [void]$dgvGallery.Columns.Add('Id', 'Package Name')
-        [void]$dgvGallery.Columns.Add('Type', 'Type')
-        [void]$dgvGallery.Columns.Add('Version', 'Version')
-        [void]$dgvGallery.Columns.Add('Authors', 'Author')
-        [void]$dgvGallery.Columns.Add('Downloads', 'Downloads')
-        [void]$dgvGallery.Columns.Add('Published', 'Published')
-
-        $dgvGallery.Columns['Id'].FillWeight = 32; $dgvGallery.Columns['Type'].FillWeight = 11; $dgvGallery.Columns['Version'].FillWeight = 13
-        $dgvGallery.Columns['Authors'].FillWeight = 18; $dgvGallery.Columns['Downloads'].FillWeight = 13; $dgvGallery.Columns['Published'].FillWeight = 13
-
-        foreach ($item in $items) {
-            [void]$dgvGallery.Rows.Add($item.Id, $item.Type, $item.Version, $item.Authors, $item.Downloads.ToString('N0'), $item.Published)
-        }
-
-        $lblStatus.Text = "Found $($items.Count) package(s) on Page $($script:CurrentPage + 1)."
-        if ($items.Count -gt 0) { $dgvGallery.Rows[0].Selected = $true; Update-GalleryDetailsPane -Pkg $items[0] }
+        $btnNextPage.IsEnabled = ($items.Count -ge $state.PageSize)
+        $dgvGallery.ItemsSource = $items
+        Set-Status -Message "Found $($items.Count) package(s) on Page $($script:CurrentPage + 1)." -Level 'Success'
+        if ($items.Count -gt 0) { $dgvGallery.SelectedIndex = 0; Update-GalleryDetailsPane -Pkg $items[0] }
         else { Update-GalleryDetailsPane -Pkg $null }
 
         if ($uncachedIds.Count -gt 0) {
@@ -4130,47 +3311,30 @@ function Invoke-GallerySearch {
                 $i = 0
                 foreach ($pkgId in $ids) {
                     $stats = Get-AccuratePackageDownloads -PackageId $pkgId
-                    if ($null -ne $stats) {
-                        $out.Add([PSCustomObject]@{ Id = $pkgId; Stats = $stats })
-                    }
-                    $i++
-                    if (($i % 5) -eq 0) { Start-Sleep -Milliseconds 60 }
+                    if ($null -ne $stats) { $out.Add([PSCustomObject]@{ Id = $pkgId; Stats = $stats }) }
+                    $i++; if (($i % 5) -eq 0) { Start-Sleep -Milliseconds 60 }
                 }
                 return @($out)
             }
-
             Invoke-AsyncTask -Work $hydrateWork -ArgumentList @(, $idBatch, $state.ParserCode) -State @{ Gen = $state.Gen } -OnComplete {
                 param($hRes, $hErr, $hState)
                 if ($hErr -or $null -eq $hRes -or ($hState.Gen -ne $script:SearchGeneration)) { return }
-
                 $byId = @{}
                 foreach ($entry in @($hRes | Where-Object { $null -ne $_ })) {
-                    if ($null -ne $entry.Stats) {
-                        $script:DownloadCountCache[$entry.Id] = $entry.Stats
-                        $byId[$entry.Id] = $entry.Stats
-                    }
+                    if ($null -ne $entry.Stats) { $script:DownloadCountCache[$entry.Id] = $entry.Stats; $byId[$entry.Id] = $entry.Stats }
                 }
-
                 foreach ($pkgObj in @($script:CurrentGalleryResults)) {
                     if ($byId.ContainsKey($pkgObj.Id)) {
                         $pkgObj.Downloads        = [long]$byId[$pkgObj.Id].TotalDownloads
                         $pkgObj.VersionDownloads = [long]$byId[$pkgObj.Id].LatestVersionDownloads
                     }
                 }
-
-                for ($r = 0; $r -lt $dgvGallery.Rows.Count; $r++) {
-                    $rowId = [string]$dgvGallery.Rows[$r].Cells['Id'].Value
-                    if ($byId.ContainsKey($rowId)) {
-                        $dgvGallery.Rows[$r].Cells['Downloads'].Value = ([long]$byId[$rowId].TotalDownloads).ToString('N0')
-                    }
-                }
-
+                $dgvGallery.Items.Refresh()
                 if (-not [string]::IsNullOrWhiteSpace($script:SelectedGalleryPkgId) -and $byId.ContainsKey($script:SelectedGalleryPkgId)) {
                     $selPkg = $script:CurrentGalleryResults | Where-Object { $_.Id -eq $script:SelectedGalleryPkgId } | Select-Object -First 1
                     if ($null -ne $selPkg) {
                         $verPart = if ($selPkg.VersionDownloads -gt 0) { " (v$($selPkg.Version): $($selPkg.VersionDownloads.ToString('N0')))" } else { '' }
                         $lblDetMeta.Text = "Type: $($selPkg.Type)   |   Author: $($selPkg.Authors)`r`nDownloads: $($selPkg.Downloads.ToString('N0'))$verPart   |   Published: $($selPkg.Published)"
-                        if (Get-Command Update-GalleryDetailsLayout -ErrorAction SilentlyContinue) { Update-GalleryDetailsLayout }
                     }
                 }
             }
@@ -4183,60 +3347,36 @@ $script:IsShowingTranslation = $false
 $script:CurrentDetailsPkg    = $null
 
 function Format-PackageDetailsBody {
-    param(
-        [Parameter(Mandatory)][PSCustomObject]$Pkg,
-        [string]$DescriptionText = $Pkg.Description,
-        [string]$ReleaseNotesText = $Pkg.ReleaseNotes,
-        [string]$TranslatedBanner = ''
-    )
-
+    param([Parameter(Mandatory)][PSCustomObject]$Pkg, [string]$DescriptionText = $Pkg.Description, [string]$ReleaseNotesText = $Pkg.ReleaseNotes, [string]$TranslatedBanner = '')
     $body = New-Object System.Text.StringBuilder
-    if (-not [string]::IsNullOrWhiteSpace($TranslatedBanner)) {
-        [void]$body.AppendLine("[$TranslatedBanner]`r`n")
-    }
+    if (-not [string]::IsNullOrWhiteSpace($TranslatedBanner)) { [void]$body.AppendLine("[$TranslatedBanner]`r`n") }
     [void]$body.AppendLine("DESCRIPTION:`r`n$DescriptionText")
-    if (-not [string]::IsNullOrWhiteSpace($ReleaseNotesText)) {
-        [void]$body.AppendLine("`r`nRELEASE NOTES:`r`n$ReleaseNotesText")
-    }
-    if (-not [string]::IsNullOrWhiteSpace($Pkg.ProjectUrl)) {
-        [void]$body.AppendLine("`r`nPROJECT URL: $($Pkg.ProjectUrl)")
-    }
-    if (-not [string]::IsNullOrWhiteSpace($Pkg.Tags)) {
-        [void]$body.AppendLine("`r`nTAGS:`r`n$($Pkg.Tags)")
-    }
+    if (-not [string]::IsNullOrWhiteSpace($ReleaseNotesText)) { [void]$body.AppendLine("`r`nRELEASE NOTES:`r`n$ReleaseNotesText") }
+    if (-not [string]::IsNullOrWhiteSpace($Pkg.ProjectUrl)) { [void]$body.AppendLine("`r`nPROJECT URL: $($Pkg.ProjectUrl)") }
+    if (-not [string]::IsNullOrWhiteSpace($Pkg.Tags)) { [void]$body.AppendLine("`r`nTAGS:`r`n$($Pkg.Tags)") }
     return $body.ToString()
 }
 
 function Get-SelectedTargetLangCode {
     $sel = [string]$cmbTargetLang.SelectedItem
-    if ($sel -match '\(([a-zA-Z\-]+)\)$') {
-        return $Matches[1]
-    }
+    if ($sel -match '\(([a-zA-Z\-]+)\)$') { return $Matches[1] }
     return 'en'
 }
 
 function Update-GalleryDetailsPane {
     param([PSCustomObject]$Pkg)
-    $script:CurrentDetailsPkg    = $Pkg
-    $script:IsShowingTranslation = $false
-    $btnTranslate.Text           = 'Translate'
-
+    $script:CurrentDetailsPkg = $Pkg; $script:IsShowingTranslation = $false; $btnTranslate.Content = 'Translate'
     if ($null -eq $Pkg) {
-        $script:SelectedGalleryPkgId = ''
-        $lblDetTitle.Text = 'No package selected'; $lblDetMeta.Text = ''; $txtDetBody.Text = ''
-        if (Get-Command Update-GalleryDetailsLayout -ErrorAction SilentlyContinue) { Update-GalleryDetailsLayout }
-        foreach ($b in @($btnInstallPkg, $btnDownloadPkg, $btnViewCode, $btnTranslate, $cmbTargetLang)) { $b.Enabled = $false }
+        $script:SelectedGalleryPkgId = ''; $lblDetTitle.Text = 'No package selected'; $lblDetMeta.Text = ''; $txtDetBody.Text = ''
+        foreach ($b in @($btnInstallPkg, $btnDownloadPkg, $btnViewCode, $btnTranslate, $cmbTargetLang)) { $b.IsEnabled = $false }
         return
     }
-
     $script:SelectedGalleryPkgId = $Pkg.Id
     $isCached = $script:DownloadCountCache.ContainsKey($Pkg.Id)
     if ($isCached) {
         $cached = $script:DownloadCountCache[$Pkg.Id]
-        $Pkg.Downloads        = [long]$cached.TotalDownloads
-        $Pkg.VersionDownloads = [long]$cached.LatestVersionDownloads
+        $Pkg.Downloads = [long]$cached.TotalDownloads; $Pkg.VersionDownloads = [long]$cached.LatestVersionDownloads
     }
-
     $lblDetTitle.Text = "$($Pkg.Id)  (v$($Pkg.Version))"
     if ($isCached) {
         $verPart = if ($Pkg.VersionDownloads -gt 0) { " (v$($Pkg.Version): $($Pkg.VersionDownloads.ToString('N0')))" } else { '' }
@@ -4245,11 +3385,8 @@ function Update-GalleryDetailsPane {
     else {
         $lblDetMeta.Text = "Type: $($Pkg.Type)   |   Author: $($Pkg.Authors)`r`nDownloads: $($Pkg.Downloads.ToString('N0')) (loading exact...)   |   Published: $($Pkg.Published)"
     }
-    if (Get-Command Update-GalleryDetailsLayout -ErrorAction SilentlyContinue) { Update-GalleryDetailsLayout }
-
     $txtDetBody.Text = Format-PackageDetailsBody -Pkg $Pkg
-    foreach ($b in @($btnInstallPkg, $btnDownloadPkg, $btnViewCode, $btnTranslate, $cmbTargetLang)) { $b.Enabled = $true }
-
+    foreach ($b in @($btnInstallPkg, $btnDownloadPkg, $btnViewCode, $btnTranslate, $cmbTargetLang)) { $b.IsEnabled = $true }
     if ($isCached) { return }
 
     $parserCode = $script:ODataParserBlock.ToString()
@@ -4259,141 +3396,90 @@ function Update-GalleryDetailsPane {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         return (Get-AccuratePackageDownloads -PackageId $pkgId)
     }
-
     Invoke-AsyncTask -Work $work -ArgumentList @($Pkg.Id, $parserCode) -State @{ Pkg = $Pkg } -OnComplete {
         param($res, $err, $state)
         if ($err -or $null -eq $res) { return }
         $stats = $res | Select-Object -First 1
         if ($null -eq $stats) { return }
-
         $script:DownloadCountCache[$state.Pkg.Id] = $stats
-        $state.Pkg.Downloads        = [long]$stats.TotalDownloads
-        $state.Pkg.VersionDownloads = [long]$stats.LatestVersionDownloads
-
-        for ($r = 0; $r -lt $dgvGallery.Rows.Count; $r++) {
-            if ([string]$dgvGallery.Rows[$r].Cells['Id'].Value -eq $state.Pkg.Id) {
-                $dgvGallery.Rows[$r].Cells['Downloads'].Value = $state.Pkg.Downloads.ToString('N0')
-                break
-            }
-        }
-
+        $state.Pkg.Downloads = [long]$stats.TotalDownloads; $state.Pkg.VersionDownloads = [long]$stats.LatestVersionDownloads
+        $dgvGallery.Items.Refresh()
         if ($script:SelectedGalleryPkgId -eq $state.Pkg.Id) {
             $verPart = if ($state.Pkg.VersionDownloads -gt 0) { " (v$($state.Pkg.Version): $($state.Pkg.VersionDownloads.ToString('N0')))" } else { '' }
             $lblDetMeta.Text = "Type: $($state.Pkg.Type)   |   Author: $($state.Pkg.Authors)`r`nDownloads: $($state.Pkg.Downloads.ToString('N0'))$verPart   |   Published: $($state.Pkg.Published)"
-            if (Get-Command Update-GalleryDetailsLayout -ErrorAction SilentlyContinue) { Update-GalleryDetailsLayout }
         }
     }
 }
 
 function Invoke-TranslatePackageDetails {
     param([switch]$ForceTranslate)
-
     $pkg = $script:CurrentDetailsPkg
     if ($null -eq $pkg) { return }
-
     if ($script:IsShowingTranslation -and (-not $ForceTranslate)) {
-        $script:IsShowingTranslation = $false
-        $btnTranslate.Text           = 'Translate'
-        $txtDetBody.Text             = Format-PackageDetailsBody -Pkg $pkg
-        $lblStatus.Text              = "Showing original description for '$($pkg.Id)'."
+        $script:IsShowingTranslation = $false; $btnTranslate.Content = 'Translate'
+        $txtDetBody.Text = Format-PackageDetailsBody -Pkg $pkg
+        Set-Status -Message "Showing original description for '$($pkg.Id)'." -Level 'Info'
         return
     }
-
-    $langCode  = Get-SelectedTargetLangCode
-    $langLabel = [string]$cmbTargetLang.SelectedItem
-    $cacheKey  = "$($pkg.Id)|$($pkg.Version)|$langCode"
-
+    $langCode = Get-SelectedTargetLangCode; $langLabel = [string]$cmbTargetLang.SelectedItem
+    $cacheKey = "$($pkg.Id)|$($pkg.Version)|$langCode"
     if ($script:TranslationCache.ContainsKey($cacheKey)) {
         $entry = $script:TranslationCache[$cacheKey]
-        $script:IsShowingTranslation = $true
-        $btnTranslate.Text           = 'Show Original'
-        $txtDetBody.Text             = Format-PackageDetailsBody -Pkg $pkg -DescriptionText $entry.Description -ReleaseNotesText $entry.ReleaseNotes -TranslatedBanner "Translated to $langLabel"
-        $lblStatus.Text              = "Translated '$($pkg.Id)' to $langLabel (cached)."
+        $script:IsShowingTranslation = $true; $btnTranslate.Content = 'Show Original'
+        $txtDetBody.Text = Format-PackageDetailsBody -Pkg $pkg -DescriptionText $entry.Description -ReleaseNotesText $entry.ReleaseNotes -TranslatedBanner "Translated to $langLabel"
+        Set-Status -Message "Translated '$($pkg.Id)' to $langLabel (cached)." -Level 'Success'
         return
     }
-
-    $lblStatus.Text       = "Translating '$($pkg.Id)' to $langLabel..."
-    $btnTranslate.Enabled = $false
+    Set-Status -Message "Translating '$($pkg.Id)' to $langLabel..." -Level 'Info'
+    $btnTranslate.IsEnabled = $false
 
     $work = {
         param($descText, $notesText, $targetLang)
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-
         function ConvertTo-TranslatedBlock {
             param([string]$InputText, [string]$Lang)
             if ([string]::IsNullOrWhiteSpace($InputText)) { return '' }
-
             $outLines = New-Object System.Collections.Generic.List[string]
             foreach ($line in ($InputText -split "`r?`n")) {
-                if ([string]::IsNullOrWhiteSpace($line)) {
-                    $outLines.Add('')
-                    continue
-                }
-
-                $chunks = New-Object System.Collections.Generic.List[string]
-                $remaining = $line
+                if ([string]::IsNullOrWhiteSpace($line)) { $outLines.Add(''); continue }
+                $chunks = New-Object System.Collections.Generic.List[string]; $remaining = $line
                 while ($remaining.Length -gt 1200) {
-                    $splitAt = $remaining.LastIndexOf(' ', 1200)
-                    if ($splitAt -lt 200) { $splitAt = 1200 }
-                    $chunks.Add($remaining.Substring(0, $splitAt))
-                    $remaining = $remaining.Substring($splitAt).TrimStart()
+                    $splitAt = $remaining.LastIndexOf(' ', 1200); if ($splitAt -lt 200) { $splitAt = 1200 }
+                    $chunks.Add($remaining.Substring(0, $splitAt)); $remaining = $remaining.Substring($splitAt).TrimStart()
                 }
                 if ($remaining.Length -gt 0) { $chunks.Add($remaining) }
-
-                $lineBuilder = New-Object System.Text.StringBuilder
+                $lb = New-Object System.Text.StringBuilder
                 foreach ($chunk in $chunks) {
-                    $encoded = [uri]::EscapeDataString($chunk)
-                    $uri     = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$Lang&dt=t&q=$encoded"
-                    $resp    = Invoke-RestMethod -Uri $uri -Method Get -TimeoutSec 15 -ErrorAction Stop
-
+                    $uri  = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$Lang&dt=t&q=$([uri]::EscapeDataString($chunk))"
+                    $resp = Invoke-RestMethod -Uri $uri -Method Get -TimeoutSec 15 -ErrorAction Stop
                     if ($null -ne $resp -and $resp.Count -gt 0 -and $null -ne $resp[0]) {
-                        foreach ($seg in $resp[0]) {
-                            if ($null -ne $seg -and $seg.Count -gt 0 -and $null -ne $seg[0]) {
-                                [void]$lineBuilder.Append([string]$seg[0])
-                            }
-                        }
+                        foreach ($seg in $resp[0]) { if ($null -ne $seg -and $seg.Count -gt 0 -and $null -ne $seg[0]) { [void]$lb.Append([string]$seg[0]) } }
                     }
                 }
-                $outLines.Add($lineBuilder.ToString())
+                $outLines.Add($lb.ToString())
             }
             return ($outLines -join "`r`n")
         }
-
-        $tDesc  = ConvertTo-TranslatedBlock -InputText $descText  -Lang $targetLang
-        $tNotes = ConvertTo-TranslatedBlock -InputText $notesText -Lang $targetLang
-
         return [PSCustomObject]@{
-            Description  = $tDesc
-            ReleaseNotes = $tNotes
+            Description  = (ConvertTo-TranslatedBlock -InputText $descText  -Lang $targetLang)
+            ReleaseNotes = (ConvertTo-TranslatedBlock -InputText $notesText -Lang $targetLang)
         }
     }
-
-    $state = @{
-        Pkg       = $pkg
-        CacheKey  = $cacheKey
-        LangLabel = $langLabel
-    }
-
-    Invoke-AsyncTask -Work $work -ArgumentList @($pkg.Description, $pkg.ReleaseNotes, $langCode) -State $state -OnComplete {
+    Invoke-AsyncTask -Work $work -ArgumentList @($pkg.Description, $pkg.ReleaseNotes, $langCode) -State @{ Pkg = $pkg; CacheKey = $cacheKey; LangLabel = $langLabel } -OnComplete {
         param($res, $err, $st)
-        $btnTranslate.Enabled = ($null -ne $script:CurrentDetailsPkg)
-
+        $btnTranslate.IsEnabled = ($null -ne $script:CurrentDetailsPkg)
         if ($err -or $null -eq $res) {
-            $lblStatus.Text = "Translation failed: $err"
-            [Windows.Forms.MessageBox]::Show("Could not translate package details:`n$err", 'Translation Error', 'OK', 'Warning') | Out-Null
+            Set-Status -Message "Translation failed: $err" -Level 'Error'
+            [System.Windows.MessageBox]::Show($window, "Could not translate package details:`n$err", 'Translation Error', 'OK', 'Warning') | Out-Null
             return
         }
-
         $translated = $res | Select-Object -First 1
         if ($null -eq $translated) { return }
-
         $script:TranslationCache[$st.CacheKey] = $translated
-
         if ($script:SelectedGalleryPkgId -eq $st.Pkg.Id) {
-            $script:IsShowingTranslation = $true
-            $btnTranslate.Text           = 'Show Original'
-            $txtDetBody.Text             = Format-PackageDetailsBody -Pkg $st.Pkg -DescriptionText $translated.Description -ReleaseNotesText $translated.ReleaseNotes -TranslatedBanner "Translated to $($st.LangLabel)"
-            $lblStatus.Text              = "Translated '$($st.Pkg.Id)' to $($st.LangLabel)."
+            $script:IsShowingTranslation = $true; $btnTranslate.Content = 'Show Original'
+            $txtDetBody.Text = Format-PackageDetailsBody -Pkg $st.Pkg -DescriptionText $translated.Description -ReleaseNotesText $translated.ReleaseNotes -TranslatedBanner "Translated to $($st.LangLabel)"
+            Set-Status -Message "Translated '$($st.Pkg.Id)' to $($st.LangLabel)." -Level 'Success'
         }
     }
 }
@@ -4401,87 +3487,54 @@ function Invoke-TranslatePackageDetails {
 function Invoke-LoadPublishedPackages {
     $user = $txtPubUser.Text.Trim()
     if ([string]::IsNullOrWhiteSpace($user)) {
-        [Windows.Forms.MessageBox]::Show('Enter your PowerShell Gallery username first (or save it in Settings).', 'Username Required', 'OK', 'Information') | Out-Null
+        [System.Windows.MessageBox]::Show($window, 'Enter your PowerShell Gallery username first (or save it in Settings).', 'Username Required', 'OK', 'Information') | Out-Null
         return
     }
-    $lblStatus.Text = "Loading published PowerShell Gallery packages and live download counts for '$user'..."
-    $btnRefreshPub.Enabled = $false
+    Set-Status -Message "Loading published PowerShell Gallery packages and live download counts for '$user'..." -Level 'Info'
+    $btnRefreshPub.IsEnabled = $false
     $parserCode = $script:ODataParserBlock.ToString()
 
     $work = {
         param($ownerName, $parserScript)
         . ([scriptblock]::Create($parserScript))
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        $safeUser = $ownerName.ToLowerInvariant().Replace("'", "''")
-        $pattern  = [regex]::Escape($ownerName)
-        $byId     = @{}
-
-        $filter = [uri]::EscapeDataString("IsLatestVersion eq true and substringof('$safeUser', tolower(Authors))")
-        $order  = [uri]::EscapeDataString('DownloadCount desc')
-        $uri    = "https://www.powershellgallery.com/api/v2/Packages()?`$filter=$filter&`$orderby=$order&`$top=100"
-        $resp   = Invoke-RestMethod -Uri $uri -Method Get -TimeoutSec 25 -ErrorAction Stop
-        foreach ($pkg in @(ConvertFrom-GalleryFeed -RawResponse $resp)) {
-            if ($null -ne $pkg -and -not [string]::IsNullOrWhiteSpace($pkg.Id)) { $byId[$pkg.Id] = $pkg }
-        }
-
+        $safeUser = $ownerName.ToLowerInvariant().Replace("'", "''"); $pattern = [regex]::Escape($ownerName); $byId = @{}
+        $uri = "https://www.powershellgallery.com/api/v2/Packages()?`$filter=$([uri]::EscapeDataString("IsLatestVersion eq true and substringof('$safeUser', tolower(Authors))"))&`$orderby=$([uri]::EscapeDataString('DownloadCount desc'))&`$top=100"
+        $resp = Invoke-RestMethod -Uri $uri -Method Get -TimeoutSec 25 -ErrorAction Stop
+        foreach ($pkg in @(ConvertFrom-GalleryFeed -RawResponse $resp)) { if ($null -ne $pkg -and -not [string]::IsNullOrWhiteSpace($pkg.Id)) { $byId[$pkg.Id] = $pkg } }
         try {
-            $searchUri  = "https://www.powershellgallery.com/api/v2/Search()?`$filter=IsLatestVersion&searchTerm=$([uri]::EscapeDataString("'$safeUser'"))&targetFramework=''&includePrerelease=false&`$top=100"
-            $searchResp = Invoke-RestMethod -Uri $searchUri -Method Get -TimeoutSec 25 -ErrorAction Stop
-            foreach ($pkg in @(ConvertFrom-GalleryFeed -RawResponse $searchResp)) {
-                if ($null -ne $pkg -and -not $byId.ContainsKey($pkg.Id) -and (($pkg.Owners -match $pattern) -or ($pkg.Authors -match $pattern))) {
-                    $byId[$pkg.Id] = $pkg
-                }
+            $searchUri = "https://www.powershellgallery.com/api/v2/Search()?`$filter=IsLatestVersion&searchTerm=$([uri]::EscapeDataString("'$safeUser'"))&targetFramework=''&includePrerelease=false&`$top=100"
+            foreach ($pkg in @(ConvertFrom-GalleryFeed -RawResponse (Invoke-RestMethod -Uri $searchUri -Method Get -TimeoutSec 25 -ErrorAction Stop))) {
+                if ($null -ne $pkg -and -not $byId.ContainsKey($pkg.Id) -and (($pkg.Owners -match $pattern) -or ($pkg.Authors -match $pattern))) { $byId[$pkg.Id] = $pkg }
             }
-        }
-        catch { }
-
+        } catch { }
         foreach ($pkg in @($byId.Values)) {
             $exactStats = Get-AccuratePackageDownloads -PackageId $pkg.Id
             if ($null -ne $exactStats -and $exactStats.TotalDownloads -gt 0) {
-                $pkg.Downloads        = [long]$exactStats.TotalDownloads
-                $pkg.VersionDownloads = [long]$exactStats.LatestVersionDownloads
+                $pkg.Downloads = [long]$exactStats.TotalDownloads; $pkg.VersionDownloads = [long]$exactStats.LatestVersionDownloads
             }
         }
-
         return @($byId.Values | Sort-Object Downloads -Descending)
     }
 
     Invoke-AsyncTask -Work $work -ArgumentList @($user, $parserCode) -State @{ User = $user } -OnComplete {
         param($res, $err, $state)
-        $btnRefreshPub.Enabled = $true
+        $btnRefreshPub.IsEnabled = $true
         if ($err) {
-            $lblStatus.Text = "Failed to load published packages: $err"
-            [Windows.Forms.MessageBox]::Show("Could not retrieve published packages:`n$err", 'Error', 'OK', 'Error') | Out-Null
+            Set-Status -Message "Failed to load published packages: $err" -Level 'Error'
+            [System.Windows.MessageBox]::Show($window, "Could not retrieve published packages:`n$err", 'Error', 'OK', 'Error') | Out-Null
             return
         }
         $items = @($res | Where-Object { $null -ne $_ })
         $script:CurrentPublishedResults = $items
-
-        $dgvPublished.Columns.Clear(); $dgvPublished.Rows.Clear()
-        [void]$dgvPublished.Columns.Add('Id', 'Package Name')
-        [void]$dgvPublished.Columns.Add('Type', 'Type')
-        [void]$dgvPublished.Columns.Add('Version', 'Latest Version')
-        [void]$dgvPublished.Columns.Add('Downloads', 'Total Downloads')
-        [void]$dgvPublished.Columns.Add('Published', 'Last Published')
-        [void]$dgvPublished.Columns.Add('Tags', 'Tags')
-
-        $dgvPublished.Columns['Id'].FillWeight = 26; $dgvPublished.Columns['Type'].FillWeight = 10; $dgvPublished.Columns['Version'].FillWeight = 13
-        $dgvPublished.Columns['Downloads'].FillWeight = 14; $dgvPublished.Columns['Published'].FillWeight = 13; $dgvPublished.Columns['Tags'].FillWeight = 24
-
-        $totalDl = [long]0
-        foreach ($item in $items) {
-            $totalDl += [long]$item.Downloads
-            [void]$dgvPublished.Rows.Add($item.Id, $item.Type, $item.Version, $item.Downloads.ToString('N0'), $item.Published, $item.Tags)
-        }
-        $lblStatus.Text = "Loaded $($items.Count) published package(s) for '$($state.User)' (Total Downloads: $($totalDl.ToString('N0')))."
+        $dgvPublished.ItemsSource = $items
+        $totalDl = [long]0; foreach ($item in $items) { $totalDl += [long]$item.Downloads }
+        Set-Status -Message "Loaded $($items.Count) published package(s) for '$($state.User)' (Total Downloads: $($totalDl.ToString('N0')))." -Level 'Success'
     }
 }
 
 function Get-PSPackageEditionFromPath {
-    param(
-        [string]$Path,
-        [string]$DefaultEdition = $(if ($PSVersionTable.PSEdition -eq 'Core') { 'PS 7.x' } else { 'PS 5.1' })
-    )
+    param([string]$Path, [string]$DefaultEdition = $(if ($PSVersionTable.PSEdition -eq 'Core') { 'PS 7.x' } else { 'PS 5.1' }))
     if ($Path -match '(^|\\)WindowsPowerShell(\\Scripts|\\Modules|$)') { return 'PS 5.1' }
     if ($Path -match '(^|\\)PowerShell(\\Scripts|\\Modules|$)') { return 'PS 7.x' }
     return $DefaultEdition
@@ -4489,24 +3542,19 @@ function Get-PSPackageEditionFromPath {
 
 function Get-TargetHostExecutableForEdition {
     param([Parameter(Mandatory)][string]$Edition)
-    if ($Edition -eq 'PS 5.1') {
-        return (Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe')
-    }
+    if ($Edition -eq 'PS 5.1') { return (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') }
     $pwshInfo = Get-Pwsh7Info
-    if ($null -ne $pwshInfo -and -not [string]::IsNullOrWhiteSpace($pwshInfo.ExePath)) {
-        return $pwshInfo.ExePath
-    }
+    if ($null -ne $pwshInfo -and -not [string]::IsNullOrWhiteSpace($pwshInfo.ExePath)) { return $pwshInfo.ExePath }
     return $null
 }
 
 function Invoke-ScanLocalPackages {
-    $lblStatus.Text = 'Scanning locally installed PowerShell scripts and modules...'
-    $btnScanLocal.Enabled = $false
+    Set-Status -Message 'Scanning locally installed PowerShell scripts and modules...' -Level 'Info'
+    $btnScanLocal.IsEnabled = $false
 
     $work = {
         $ErrorActionPreference = 'SilentlyContinue'
         Import-Module PowerShellGet -Force -ErrorAction SilentlyContinue
-
         $currentEd = if ($PSVersionTable.PSEdition -eq 'Core') { 'PS 7.x' } else { 'PS 5.1' }
         function Get-EditionFromLoc {
             param([string]$Loc)
@@ -4514,253 +3562,168 @@ function Invoke-ScanLocalPackages {
             if ($Loc -match '(^|\\)PowerShell(\\Scripts|\\Modules|$)') { return 'PS 7.x' }
             return $currentEd
         }
-
-        $results = New-Object System.Collections.Generic.List[object]
-        $seen    = @{}
+        $results = New-Object System.Collections.Generic.List[object]; $seen = @{}
 
         if (Get-Command Get-InstalledScript -ErrorAction SilentlyContinue) {
             foreach ($s in @(Get-InstalledScript -ErrorAction SilentlyContinue)) {
                 if ($null -eq $s -or [string]::IsNullOrWhiteSpace($s.Name)) { continue }
-                $scope   = if ($s.InstalledLocation -like "$env:ProgramFiles*") { 'AllUsers' } else { 'CurrentUser' }
+                $scope = if ($s.InstalledLocation -like "$env:ProgramFiles*") { 'AllUsers' } else { 'CurrentUser' }
                 $edition = Get-EditionFromLoc -Loc $s.InstalledLocation
-                $key     = "Script|$edition|$($s.Name.ToLowerInvariant())|$scope"
+                $key = "Script|$edition|$($s.Name.ToLowerInvariant())|$scope"
                 if (-not $seen.ContainsKey($key)) {
                     $seen[$key] = $true
-                    $results.Add([PSCustomObject]@{
-                        Name             = $s.Name
-                        Type             = 'Script'
-                        Edition          = $edition
-                        InstalledVersion = [string]$s.Version
-                        LatestVersion    = ''
-                        Status           = 'Installed'
-                        Scope            = $scope
-                        Location         = $s.InstalledLocation
-                    })
+                    $results.Add([PSCustomObject]@{ Name = $s.Name; Type = 'Script'; Edition = $edition; InstalledVersion = [string]$s.Version; LatestVersion = ''; Status = 'Installed'; Scope = $scope; Location = $s.InstalledLocation })
                 }
             }
         }
-
-        $scriptRoots = @(
+        foreach ($root in @(
             @{ Path = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Scripts'); Scope = 'CurrentUser'; Edition = 'PS 5.1' },
             @{ Path = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PowerShell\Scripts');        Scope = 'CurrentUser'; Edition = 'PS 7.x' },
             @{ Path = (Join-Path $env:ProgramFiles 'WindowsPowerShell\Scripts');                             Scope = 'AllUsers';    Edition = 'PS 5.1' },
             @{ Path = (Join-Path $env:ProgramFiles 'PowerShell\Scripts');                                    Scope = 'AllUsers';    Edition = 'PS 7.x' }
-        )
-        foreach ($root in $scriptRoots) {
+        )) {
             $infoDir = Join-Path $root.Path 'InstalledScriptInfos'
             if (Test-Path -LiteralPath $infoDir -PathType Container) {
                 foreach ($xmlFile in @(Get-ChildItem -LiteralPath $infoDir -Filter '*_InstalledScriptInfo.xml' -File -ErrorAction SilentlyContinue)) {
                     try {
                         $infoObj = Import-Clixml -LiteralPath $xmlFile.FullName -ErrorAction Stop
-                        $sName   = [string]$infoObj.Name
-                        $sVer    = [string]$infoObj.Version
-                        $sLoc    = if ($infoObj.InstalledLocation) { [string]$infoObj.InstalledLocation } else { $root.Path }
+                        $sName = [string]$infoObj.Name; $sVer = [string]$infoObj.Version
+                        $sLoc = if ($infoObj.InstalledLocation) { [string]$infoObj.InstalledLocation } else { $root.Path }
                         if ([string]::IsNullOrWhiteSpace($sName)) { continue }
                         $key = "Script|$($root.Edition)|$($sName.ToLowerInvariant())|$($root.Scope)"
                         if (-not $seen.ContainsKey($key) -and (Test-Path -LiteralPath (Join-Path $sLoc "$sName.ps1") -PathType Leaf)) {
                             $seen[$key] = $true
-                            $results.Add([PSCustomObject]@{
-                                Name             = $sName
-                                Type             = 'Script'
-                                Edition          = $root.Edition
-                                InstalledVersion = $sVer
-                                LatestVersion    = ''
-                                Status           = 'Installed'
-                                Scope            = $root.Scope
-                                Location         = $sLoc
-                            })
+                            $results.Add([PSCustomObject]@{ Name = $sName; Type = 'Script'; Edition = $root.Edition; InstalledVersion = $sVer; LatestVersion = ''; Status = 'Installed'; Scope = $root.Scope; Location = $sLoc })
                         }
-                    }
-                    catch { }
+                    } catch { }
                 }
             }
         }
-
         if (Get-Command Get-InstalledModule -ErrorAction SilentlyContinue) {
             foreach ($m in @(Get-InstalledModule -ErrorAction SilentlyContinue)) {
                 if ($null -eq $m -or [string]::IsNullOrWhiteSpace($m.Name)) { continue }
-                $scope   = if ($m.InstalledLocation -like "$env:ProgramFiles*") { 'AllUsers' } else { 'CurrentUser' }
+                $scope = if ($m.InstalledLocation -like "$env:ProgramFiles*") { 'AllUsers' } else { 'CurrentUser' }
                 $edition = Get-EditionFromLoc -Loc $m.InstalledLocation
-                $key     = "Module|$edition|$($m.Name.ToLowerInvariant())|$scope"
+                $key = "Module|$edition|$($m.Name.ToLowerInvariant())|$scope"
                 if (-not $seen.ContainsKey($key)) {
                     $seen[$key] = $true
-                    $results.Add([PSCustomObject]@{
-                        Name             = $m.Name
-                        Type             = 'Module'
-                        Edition          = $edition
-                        InstalledVersion = [string]$m.Version
-                        LatestVersion    = ''
-                        Status           = 'Installed'
-                        Scope            = $scope
-                        Location         = $m.InstalledLocation
-                    })
+                    $results.Add([PSCustomObject]@{ Name = $m.Name; Type = 'Module'; Edition = $edition; InstalledVersion = [string]$m.Version; LatestVersion = ''; Status = 'Installed'; Scope = $scope; Location = $m.InstalledLocation })
                 }
             }
         }
-
         return @($results | Sort-Object Type, Name, Edition)
     }
 
     Invoke-AsyncTask -Work $work -OnComplete {
         param($res, $err, $state)
-        $btnScanLocal.Enabled = $true
+        $btnScanLocal.IsEnabled = $true
         $items = @($res | Where-Object { $null -ne $_ })
         $script:CurrentLocalResults = $items
-        Render-LocalGrid -Items $items
-        $lblStatus.Text = "Found $($items.Count) installed PowerShellGet script(s)/module(s) on this PC."
-    }
-}
-
-function Render-LocalGrid {
-    param([object[]]$Items)
-    $dgvLocal.Columns.Clear(); $dgvLocal.Rows.Clear()
-    [void]$dgvLocal.Columns.Add('Name', 'Name')
-    [void]$dgvLocal.Columns.Add('Type', 'Type')
-    [void]$dgvLocal.Columns.Add('Edition', 'PS Ver')
-    [void]$dgvLocal.Columns.Add('InstalledVersion', 'Installed')
-    [void]$dgvLocal.Columns.Add('LatestVersion', 'Gallery Latest')
-    [void]$dgvLocal.Columns.Add('Status', 'Status')
-    [void]$dgvLocal.Columns.Add('Scope', 'Scope')
-    [void]$dgvLocal.Columns.Add('Location', 'Install Path')
-
-    $dgvLocal.Columns['Name'].FillWeight             = 21
-    $dgvLocal.Columns['Type'].FillWeight             = 8
-    $dgvLocal.Columns['Edition'].FillWeight          = 8
-    $dgvLocal.Columns['InstalledVersion'].FillWeight = 10
-    $dgvLocal.Columns['LatestVersion'].FillWeight    = 11
-    $dgvLocal.Columns['Status'].FillWeight           = 13
-    $dgvLocal.Columns['Scope'].FillWeight            = 10
-    $dgvLocal.Columns['Location'].FillWeight         = 19
-
-    foreach ($item in $Items) {
-        $ed = if ($item.PSObject.Properties.Name -contains 'Edition') { $item.Edition } else { '' }
-        $rowIdx = $dgvLocal.Rows.Add($item.Name, $item.Type, $ed, $item.InstalledVersion, $item.LatestVersion, $item.Status, $item.Scope, $item.Location)
-        $dgvLocal.Rows[$rowIdx].Tag = $item
+        $dgvLocal.ItemsSource = $items
+        Set-Status -Message "Found $($items.Count) installed PowerShellGet script(s)/module(s) on this PC." -Level 'Success'
     }
 }
 
 function Invoke-LocalCreateShortcut {
-    if ($dgvLocal.SelectedRows.Count -eq 0) {
-        [Windows.Forms.MessageBox]::Show('Select an installed script from the list first.', 'No Item Selected', 'OK', 'Information') | Out-Null
+    $item = $dgvLocal.SelectedItem
+    if ($null -eq $item) {
+        [System.Windows.MessageBox]::Show($window, 'Select an installed script from the list first.', 'No Item Selected', 'OK', 'Information') | Out-Null
         return
     }
-    $idx = $dgvLocal.SelectedRows[0].Index
-    if ($idx -lt 0 -or $idx -ge $script:CurrentLocalResults.Count) { return }
-    $item = $script:CurrentLocalResults[$idx]
-
     if ($item.Type -eq 'Script') {
         $targetFile = Join-Path $item.Location "$($item.Name).ps1"
-        if (Test-Path -LiteralPath $targetFile -PathType Leaf) {
-            Show-DesktopShortcutDialog -DefaultScriptPath $targetFile
-        }
-        else {
-            [Windows.Forms.MessageBox]::Show("Could not locate the installed script file at:`n$targetFile", 'Script File Not Found', 'OK', 'Warning') | Out-Null
-        }
+        if (Test-Path -LiteralPath $targetFile -PathType Leaf) { Show-DesktopShortcutDialog -DefaultScriptPath $targetFile }
+        else { [System.Windows.MessageBox]::Show($window, "Could not locate the installed script file at:`n$targetFile", 'Script File Not Found', 'OK', 'Warning') | Out-Null }
     }
     else {
-        if ([Windows.Forms.MessageBox]::Show("'$($item.Name)' is an installed Module rather than a standalone .ps1 script.`n`nOpen the Desktop Shortcut Creator anyway to browse for a .ps1 script?", 'Module Selected', 'YesNo', 'Information') -eq 'Yes') {
+        if ([System.Windows.MessageBox]::Show($window, "'$($item.Name)' is an installed Module rather than a standalone .ps1 script.`n`nOpen the Desktop Shortcut Creator anyway to browse for a .ps1 script?", 'Module Selected', 'YesNo', 'Information') -eq 'Yes') {
             Show-DesktopShortcutDialog -DefaultScriptPath ''
         }
     }
 }
 
 # ==============================================================================
-# 13. WIRE UP ALL EVENT HANDLERS (NAVIGATION, GALLERY, PUBLISHER, SETTINGS)
+# 11. EVENT HANDLERS (THEME, NAVIGATION, GALLERY, LOCAL, PUBLISHER, SETTINGS)
 # ==============================================================================
-$btnNavDiscover.Add_Click({ Switch-MainTab 'Discover' })
-$btnNavMyScripts.Add_Click({
+$rbNavDiscover.Add_Checked({ Switch-MainTab 'Discover' })
+$rbNavMyScripts.Add_Checked({
     Switch-MainTab 'MyScripts'
     if ($script:ActiveMySubTab -eq 'Published' -and $script:CurrentPublishedResults.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($txtPubUser.Text)) {
         Invoke-LoadPublishedPackages
     }
-    elseif ($script:ActiveMySubTab -eq 'Local') {
-        Invoke-ScanLocalPackages
-    }
+    elseif ($script:ActiveMySubTab -eq 'Local') { Invoke-ScanLocalPackages }
 })
-$btnNavPublish.Add_Click({ Switch-MainTab 'Publish' })
-$btnNavSettings.Add_Click({ Switch-MainTab 'Settings' })
+$rbNavPublish.Add_Checked({ Switch-MainTab 'Publish' })
+$rbNavSettings.Add_Checked({ Switch-MainTab 'Settings' })
 
-$btnSubPublished.Add_Click({
+$rbSubPublished.Add_Checked({
     Switch-MySubTab 'Published'
-    if ($script:CurrentPublishedResults.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($txtPubUser.Text)) {
-        Invoke-LoadPublishedPackages
-    }
+    if ($script:CurrentPublishedResults.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($txtPubUser.Text)) { Invoke-LoadPublishedPackages }
 })
-$btnSubLocal.Add_Click({
+$rbSubLocal.Add_Checked({
     Switch-MySubTab 'Local'
     Invoke-ScanLocalPackages
 })
 
-$cmbTheme.Add_SelectedIndexChanged({
-    $script:Config.ThemeMode = [string]$cmbTheme.SelectedItem
-    Save-AppConfig
-    Apply-Theme
-})
+$rbThemeAuto.Add_Checked({ if (-not $script:IsInitializing) { $script:Config.ThemeMode = 'Auto'; Save-AppConfig; Apply-Theme } })
+$rbThemeDark.Add_Checked({ if (-not $script:IsInitializing) { $script:Config.ThemeMode = 'Dark'; Save-AppConfig; Apply-Theme } })
+$rbThemeLight.Add_Checked({ if (-not $script:IsInitializing) { $script:Config.ThemeMode = 'Light'; Save-AppConfig; Apply-Theme } })
+
+$prefChangedHandler = [Microsoft.Win32.UserPreferenceChangedEventHandler]{
+    param($s, $e)
+    if ($script:Config.ThemeMode -eq 'Auto' -and $window.IsLoaded) {
+        $window.Dispatcher.Invoke([Action]{ Apply-Theme })
+    }
+}
+[Microsoft.Win32.SystemEvents]::add_UserPreferenceChanged($prefChangedHandler)
 
 $btnShortcutDlgTop.Add_Click({ Show-DesktopShortcutDialog -DefaultScriptPath $PSCommandPath })
 $btnOpenShortcutTool.Add_Click({ Show-DesktopShortcutDialog -DefaultScriptPath $PSCommandPath })
 $btnOpenApiKeysPage.Add_Click({ Start-Process 'https://www.powershellgallery.com/account/apikeys' })
 
 $btnElevateNow.Add_Click({
-    $hostExe    = Get-PowerShellHostPath
-    $scriptFile = $PSCommandPath
+    $hostExe = Get-PowerShellHostPath; $scriptFile = $PSCommandPath
     if ($scriptFile -and (Test-Path -LiteralPath $scriptFile -PathType Leaf)) {
         try {
-            $argList = New-PowerShellRelaunchArgs -ScriptFile $scriptFile
-            Start-Process -FilePath $hostExe -ArgumentList $argList -Verb RunAs -WindowStyle Hidden -ErrorAction Stop
-            $form.Close()
+            Start-Process -FilePath $hostExe -ArgumentList (New-PowerShellRelaunchArgs -ScriptFile $scriptFile) -Verb RunAs -WindowStyle Hidden -ErrorAction Stop
+            $window.Close()
         }
-        catch {
-            $lblStatus.Text = 'UAC elevation cancelled; remaining in Standard mode.'
-        }
+        catch { Set-Status -Message 'UAC elevation cancelled; remaining in Standard mode.' -Level 'Error' }
     }
 })
 
 # Discover Events
 $btnSearch.Add_Click({ Invoke-GallerySearch -PageIndex 0 })
-$cmbCategory.Add_SelectedIndexChanged({ if ($form.Visible) { Invoke-GallerySearch -PageIndex 0 } })
-$cmbItemType.Add_SelectedIndexChanged({ if ($form.Visible) { Invoke-GallerySearch -PageIndex 0 } })
-$cmbSort.Add_SelectedIndexChanged({ if ($form.Visible) { Invoke-GallerySearch -PageIndex 0 } })
-$txtSearch.Add_KeyDown({ param($s, $e) if ($e.KeyCode -eq 'Enter') { $e.SuppressKeyPress = $true; Invoke-GallerySearch -PageIndex 0 } })
+$cmbCategory.Add_SelectionChanged({ if ($window.IsLoaded -and -not $script:SuppressEvents) { Invoke-GallerySearch -PageIndex 0 } })
+$cmbItemType.Add_SelectionChanged({ if ($window.IsLoaded -and -not $script:SuppressEvents) { Invoke-GallerySearch -PageIndex 0 } })
+$cmbSort.Add_SelectionChanged({ if ($window.IsLoaded -and -not $script:SuppressEvents) { Invoke-GallerySearch -PageIndex 0 } })
+$txtSearch.Add_KeyDown({ param($s, $e) if ($e.Key -eq [System.Windows.Input.Key]::Enter) { $e.Handled = $true; Invoke-GallerySearch -PageIndex 0 } })
 $btnPrevPage.Add_Click({ Invoke-GallerySearch -PageIndex ($script:CurrentPage - 1) })
 $btnNextPage.Add_Click({ Invoke-GallerySearch -PageIndex ($script:CurrentPage + 1) })
-
-$dgvGallery.Add_SelectionChanged({
-    if ($dgvGallery.SelectedRows.Count -gt 0) {
-        $idx = $dgvGallery.SelectedRows[0].Index
-        if ($idx -ge 0 -and $idx -lt $script:CurrentGalleryResults.Count) { Update-GalleryDetailsPane -Pkg $script:CurrentGalleryResults[$idx] }
-    }
-})
-$btnInstallPkg.Add_Click({ if ($dgvGallery.SelectedRows.Count -gt 0) { Invoke-InstallPackage -Pkg $script:CurrentGalleryResults[$dgvGallery.SelectedRows[0].Index] } })
-$btnDownloadPkg.Add_Click({ if ($dgvGallery.SelectedRows.Count -gt 0) { Invoke-DownloadPackage -Pkg $script:CurrentGalleryResults[$dgvGallery.SelectedRows[0].Index] } })
-$btnViewCode.Add_Click({ if ($dgvGallery.SelectedRows.Count -gt 0) { Invoke-InspectPackageCode -Pkg $script:CurrentGalleryResults[$dgvGallery.SelectedRows[0].Index] } })
-
+$dgvGallery.Add_SelectionChanged({ if ($null -ne $dgvGallery.SelectedItem) { Update-GalleryDetailsPane -Pkg $dgvGallery.SelectedItem } })
+$btnInstallPkg.Add_Click({ if ($null -ne $dgvGallery.SelectedItem) { Invoke-InstallPackage -Pkg $dgvGallery.SelectedItem } })
+$btnDownloadPkg.Add_Click({ if ($null -ne $dgvGallery.SelectedItem) { Invoke-DownloadPackage -Pkg $dgvGallery.SelectedItem } })
+$btnViewCode.Add_Click({ if ($null -ne $dgvGallery.SelectedItem) { Invoke-InspectPackageCode -Pkg $dgvGallery.SelectedItem } })
 $btnTranslate.Add_Click({ Invoke-TranslatePackageDetails })
-
-$cmbTargetLang.Add_SelectedIndexChanged({
-    if ($script:IsShowingTranslation -and ($null -ne $script:CurrentDetailsPkg)) {
-        Invoke-TranslatePackageDetails -ForceTranslate
-    }
-})
+$cmbTargetLang.Add_SelectionChanged({ if ($script:IsShowingTranslation -and ($null -ne $script:CurrentDetailsPkg)) { Invoke-TranslatePackageDetails -ForceTranslate } })
 
 # My Gallery & Local Events
 $btnRefreshPub.Add_Click({ Invoke-LoadPublishedPackages })
-$txtPubUser.Add_KeyDown({ param($s, $e) if ($e.KeyCode -eq 'Enter') { $e.SuppressKeyPress = $true; Invoke-LoadPublishedPackages } })
-$btnPubDownload.Add_Click({ if ($dgvPublished.SelectedRows.Count -gt 0) { Invoke-DownloadPackage -Pkg $script:CurrentPublishedResults[$dgvPublished.SelectedRows[0].Index] } })
-$btnPubInspect.Add_Click({ if ($dgvPublished.SelectedRows.Count -gt 0) { Invoke-InspectPackageCode -Pkg $script:CurrentPublishedResults[$dgvPublished.SelectedRows[0].Index] } })
-$btnPubOpenWeb.Add_Click({ if ($dgvPublished.SelectedRows.Count -gt 0) { Start-Process $script:CurrentPublishedResults[$dgvPublished.SelectedRows[0].Index].GalleryDetailsUrl } })
+$txtPubUser.Add_KeyDown({ param($s, $e) if ($e.Key -eq [System.Windows.Input.Key]::Enter) { $e.Handled = $true; Invoke-LoadPublishedPackages } })
+$btnPubDownload.Add_Click({ if ($null -ne $dgvPublished.SelectedItem) { Invoke-DownloadPackage -Pkg $dgvPublished.SelectedItem } })
+$btnPubInspect.Add_Click({ if ($null -ne $dgvPublished.SelectedItem) { Invoke-InspectPackageCode -Pkg $dgvPublished.SelectedItem } })
+$btnPubOpenWeb.Add_Click({ if ($null -ne $dgvPublished.SelectedItem) { Start-Process $dgvPublished.SelectedItem.GalleryDetailsUrl } })
 
 $btnPubUnlist.Add_Click({
-    if ($dgvPublished.SelectedRows.Count -eq 0) { return }
-    $pkg = $script:CurrentPublishedResults[$dgvPublished.SelectedRows[0].Index]
+    $pkg = $dgvPublished.SelectedItem
+    if ($null -eq $pkg) { return }
     $apiKey = Get-ProtectedApiKey
     if ([string]::IsNullOrWhiteSpace($apiKey)) {
-        [Windows.Forms.MessageBox]::Show('No DPAPI-encrypted API key found. Please add and save your API key in Settings first.', 'API Key Missing', 'OK', 'Warning') | Out-Null
+        [System.Windows.MessageBox]::Show($window, 'No DPAPI-encrypted API key found. Please add and save your API key in Settings first.', 'API Key Missing', 'OK', 'Warning') | Out-Null
         Switch-MainTab 'Settings'; return
     }
-    if ([Windows.Forms.MessageBox]::Show("Unlist $($pkg.Type) '$($pkg.Id)' v$($pkg.Version) on PowerShell Gallery?", 'Confirm Unlist', 'YesNo', 'Warning') -ne 'Yes') { return }
-
-    $lblStatus.Text = "Unlisting $($pkg.Id) v$($pkg.Version)..."
+    if ([System.Windows.MessageBox]::Show($window, "Unlist $($pkg.Type) '$($pkg.Id)' v$($pkg.Version) on PowerShell Gallery?", 'Confirm Unlist', 'YesNo', 'Warning') -ne 'Yes') { return }
+    Set-Status -Message "Unlisting $($pkg.Id) v$($pkg.Version)..." -Level 'Info'
     $work = {
         param($id, $ver, $key)
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -4770,42 +3733,31 @@ $btnPubUnlist.Add_Click({
     Invoke-AsyncTask -Work $work -ArgumentList @($pkg.Id, $pkg.Version, $apiKey) -State @{ PkgId = $pkg.Id; Ver = $pkg.Version } -OnComplete {
         param($res, $err, $state)
         if ($err) {
-            $lblStatus.Text = "Unlist failed: $err"
+            Set-Status -Message "Unlist failed: $err" -Level 'Error'
             if ($err -match '403|Forbidden|invalid, has expire|does not have permission|not authorized') {
-                $detailMsg = "Failed to unlist '$($state.PkgId)' v$($state.Ver):`n$err`n`n" +
-                             "Common Causes on PowerShell Gallery:`n" +
-                             "1. Missing Scope: Your API key was created with 'Push' permission only and does not have 'Unlist packages' enabled.`n" +
-                             "2. Package Restriction / Expiration: The key's Glob Pattern does not include '*' (all packages), or the key has expired.`n`n" +
-                             "Note: PowerShell Gallery does not allow editing scopes on existing keys - you must create a new key with 'Unlist packages' checked.`n`n" +
-                             "Open PowerShellGallery.com API Keys page in your browser now?"
-                if ([Windows.Forms.MessageBox]::Show($detailMsg, 'API Key Permission Error (403)', 'YesNo', 'Warning') -eq 'Yes') {
+                $detailMsg = "Failed to unlist '$($state.PkgId)' v$($state.Ver):`n$err`n`nCommon Causes:`n1. API key lacks 'Unlist packages' scope.`n2. Glob Pattern excludes this package or key expired.`n`nOpen PowerShellGallery.com API Keys page now?"
+                if ([System.Windows.MessageBox]::Show($window, $detailMsg, 'API Key Permission Error (403)', 'YesNo', 'Warning') -eq 'Yes') {
                     Start-Process 'https://www.powershellgallery.com/account/apikeys'
                 }
             }
-            else {
-                [Windows.Forms.MessageBox]::Show("Failed to unlist:`n$err", 'API Error', 'OK', 'Error') | Out-Null
-            }
+            else { [System.Windows.MessageBox]::Show($window, "Failed to unlist:`n$err", 'API Error', 'OK', 'Error') | Out-Null }
         }
-        else {
-            $lblStatus.Text = ($res | Out-String).Trim()
-            Invoke-LoadPublishedPackages
-        }
+        else { Set-Status -Message ($res | Out-String).Trim() -Level 'Success'; Invoke-LoadPublishedPackages }
     }
 })
 
 $btnScanLocal.Add_Click({ Invoke-ScanLocalPackages })
 $btnCheckUpdates.Add_Click({
     if ($script:CurrentLocalResults.Count -eq 0) { return }
-    $lblStatus.Text = 'Checking PowerShell Gallery for updates...'
-    $btnCheckUpdates.Enabled = $false
+    Set-Status -Message 'Checking PowerShell Gallery for updates...' -Level 'Info'
+    $btnCheckUpdates.IsEnabled = $false
     $parserCode = $script:ODataParserBlock.ToString()
     $snapshot = @($script:CurrentLocalResults)
-
     $work = {
         param($localItems, $parserScript)
         . ([scriptblock]::Create($parserScript))
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        $updated = foreach ($item in $localItems) {
+        foreach ($item in $localItems) {
             $safeId = $item.Name.ToLowerInvariant().Replace("'", "''")
             $uri = "https://www.powershellgallery.com/api/v2/Packages()?`$filter=$([uri]::EscapeDataString("IsLatestVersion eq true and tolower(Id) eq '$safeId'"))&`$top=1"
             $latest = ''; $status = 'Up to Date'
@@ -4813,530 +3765,264 @@ $btnCheckUpdates.Add_Click({
                 $found = @(ConvertFrom-GalleryFeed -RawResponse (Invoke-RestMethod -Uri $uri -Method Get -TimeoutSec 15 -ErrorAction Stop) | Where-Object { $null -ne $_ })
                 if ($found.Count -gt 0) { $latest = $found[0].Version; if ($latest -ne $item.InstalledVersion) { $status = 'Update Available' } }
                 else { $status = 'Not on Gallery' }
-            }
-            catch { $status = 'Check Failed' }
+            } catch { $status = 'Check Failed' }
             $ed = if ($item.PSObject.Properties.Name -contains 'Edition') { $item.Edition } else { '' }
-            [PSCustomObject]@{
-                Name             = $item.Name
-                Type             = $item.Type
-                Edition          = $ed
-                InstalledVersion = $item.InstalledVersion
-                LatestVersion    = $latest
-                Status           = $status
-                Scope            = $item.Scope
-                Location         = $item.Location
-            }
+            [PSCustomObject]@{ Name = $item.Name; Type = $item.Type; Edition = $ed; InstalledVersion = $item.InstalledVersion; LatestVersion = $latest; Status = $status; Scope = $item.Scope; Location = $item.Location }
         }
-        return @($updated)
     }
-
     Invoke-AsyncTask -Work $work -ArgumentList @(, $snapshot, $parserCode) -OnComplete {
         param($res, $err, $state)
-        $btnCheckUpdates.Enabled = $true
+        $btnCheckUpdates.IsEnabled = $true
         $items = @($res | Where-Object { $null -ne $_ })
-        $script:CurrentLocalResults = $items
-        Render-LocalGrid -Items $items
-        $lblStatus.Text = "Update check complete: $(@($items | Where-Object { $_.Status -eq 'Update Available' }).Count) update(s) available."
+        $script:CurrentLocalResults = $items; $dgvLocal.ItemsSource = $items
+        Set-Status -Message "Update check complete: $(@($items | Where-Object { $_.Status -eq 'Update Available' }).Count) update(s) available." -Level 'Success'
     }
 })
 
-$btnUpdateLocal.Add_Click({
-    $selRow = if ($dgvLocal.SelectedRows.Count -gt 0) { $dgvLocal.SelectedRows[0] } else { $dgvLocal.CurrentRow }
-    if ($null -eq $selRow) {
-        [Windows.Forms.MessageBox]::Show($form, 'Select an installed script or module from the list first.', 'No Item Selected', 'OK', 'Information') | Out-Null
-        return
-    }
-    $item = $selRow.Tag
-    if ($null -eq $item) {
-        $idx = $selRow.Index
-        if ($idx -lt 0 -or $idx -ge $script:CurrentLocalResults.Count) { return }
-        $item = $script:CurrentLocalResults[$idx]
-    }
-
-    $isAllUsers = ($item.Scope -eq 'AllUsers') -or
-                  ($item.Location -like "$env:ProgramFiles*") -or
-                  (-not [string]::IsNullOrWhiteSpace(${env:ProgramFiles(x86)}) -and ($item.Location -like "${env:ProgramFiles(x86)}*"))
-    if ($isAllUsers -and (-not $script:IsAdmin)) {
-        [Windows.Forms.MessageBox]::Show($form, "'$($item.Name)' is installed in AllUsers scope. Click 'Elevate' in the top bar first.", 'Admin Required', 'OK', 'Warning') | Out-Null
-        return
-    }
-
+$invokeLocalUpdate = {
+    $item = $dgvLocal.SelectedItem
+    if ($null -eq $item) { [System.Windows.MessageBox]::Show($window, 'Select an installed script or module from the list first.', 'No Item Selected', 'OK', 'Information') | Out-Null; return }
+    $isAllUsers = ($item.Scope -eq 'AllUsers') -or ($item.Location -like "$env:ProgramFiles*") -or (-not [string]::IsNullOrWhiteSpace(${env:ProgramFiles(x86)}) -and ($item.Location -like "${env:ProgramFiles(x86)}*"))
+    if ($isAllUsers -and (-not $script:IsAdmin)) { [System.Windows.MessageBox]::Show($window, "'$($item.Name)' is installed in AllUsers scope. Click 'Elevate' in the top bar first.", 'Admin Required', 'OK', 'Warning') | Out-Null; return }
     $currentEdition = if ($PSVersionTable.PSEdition -eq 'Core') { 'PS 7.x' } else { 'PS 5.1' }
-    $hasEditionProp = ($item.PSObject.Properties.Name -contains 'Edition') -and (-not [string]::IsNullOrWhiteSpace($item.Edition))
-    $targetEdition  = if ($hasEditionProp) { [string]$item.Edition } else { Get-PSPackageEditionFromPath -Path $item.Location -DefaultEdition $currentEdition }
-
+    $targetEdition  = if (($item.PSObject.Properties.Name -contains 'Edition') -and (-not [string]::IsNullOrWhiteSpace($item.Edition))) { [string]$item.Edition } else { Get-PSPackageEditionFromPath -Path $item.Location -DefaultEdition $currentEdition }
     $targetExe = ''
     if ($targetEdition -ne $currentEdition) {
         $targetExe = Get-TargetHostExecutableForEdition -Edition $targetEdition
         if ([string]::IsNullOrWhiteSpace($targetExe) -or -not (Test-Path -LiteralPath $targetExe -PathType Leaf)) {
-            [Windows.Forms.MessageBox]::Show(
-                $form,
-                "Cannot update '$($item.Name)' because it is installed for $targetEdition, and the $targetEdition executable was not found on this PC.",
-                "$targetEdition Not Found",
-                'OK',
-                'Warning'
-            ) | Out-Null
+            [System.Windows.MessageBox]::Show($window, "Cannot update '$($item.Name)' because it is installed for $targetEdition, and the $targetEdition executable was not found on this PC.", "$targetEdition Not Found", 'OK', 'Warning') | Out-Null
             return
         }
     }
-
-    $lblStatus.Text = "Updating $($item.Type) '$($item.Name)' ($targetEdition)..."
+    Set-Status -Message "Updating $($item.Type) '$($item.Name)' ($targetEdition)..." -Level 'Info'
     $work = {
         param($name, $type, $scope, $location, $edition, $hostExe)
-
         $coreUpdateScript = @'
 param([string]$Name, [string]$Type, [string]$Scope, [string]$Location)
-$ErrorActionPreference = 'Stop'
-$ConfirmPreference     = 'None'
-$ProgressPreference    = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'; $ConfirmPreference = 'None'; $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Import-Module PowerShellGet -Force -ErrorAction SilentlyContinue
-
 if (-not (Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' })) {
     Install-PackageProvider -Name NuGet -MinimumVersion '2.8.5.201' -Force -Scope CurrentUser -ErrorAction Stop | Out-Null
 }
-
 if ($Type -eq 'Script') {
-    $installed = @(Get-InstalledScript -Name $Name -ErrorAction SilentlyContinue | Where-Object {
-        [string]::IsNullOrWhiteSpace($Location) -or ($_.InstalledLocation -ieq $Location)
-    })
+    $installed = @(Get-InstalledScript -Name $Name -ErrorAction SilentlyContinue | Where-Object { [string]::IsNullOrWhiteSpace($Location) -or ($_.InstalledLocation -ieq $Location) })
     if ($installed.Count -gt 0) {
-        $updParams = @{ Name = $Name; Force = $true; ErrorAction = 'Stop' }
-        $cmdMeta = Get-Command Update-Script -ErrorAction SilentlyContinue
-        if ($null -ne $cmdMeta -and $cmdMeta.Parameters.ContainsKey('AcceptLicense')) {
-            $updParams['AcceptLicense'] = $true
-        }
-        Update-Script @updParams
-        return
+        $p = @{ Name = $Name; Force = $true; ErrorAction = 'Stop' }
+        $m = Get-Command Update-Script -ErrorAction SilentlyContinue; if ($null -ne $m -and $m.Parameters.ContainsKey('AcceptLicense')) { $p['AcceptLicense'] = $true }
+        Update-Script @p; return
     }
-
     if (Get-Command Update-PSResource -ErrorAction SilentlyContinue) {
-        $psRes = @(Get-InstalledPSResource -Name $Name -Scope $Scope -ErrorAction SilentlyContinue)
-        if ($psRes.Count -gt 0) {
-            $resParams = @{ Name = $Name; Scope = $Scope; TrustRepository = $true; Quiet = $true; ErrorAction = 'Stop' }
-            $resMeta = Get-Command Update-PSResource -ErrorAction SilentlyContinue
-            if ($null -ne $resMeta -and $resMeta.Parameters.ContainsKey('AcceptLicense')) {
-                $resParams['AcceptLicense'] = $true
-            }
-            Update-PSResource @resParams
-            return
+        if (@(Get-InstalledPSResource -Name $Name -Scope $Scope -ErrorAction SilentlyContinue).Count -gt 0) {
+            $p = @{ Name = $Name; Scope = $Scope; TrustRepository = $true; Quiet = $true; ErrorAction = 'Stop' }
+            $m = Get-Command Update-PSResource -ErrorAction SilentlyContinue; if ($null -ne $m -and $m.Parameters.ContainsKey('AcceptLicense')) { $p['AcceptLicense'] = $true }
+            Update-PSResource @p; return
         }
     }
-
-    $instParams = @{ Name = $Name; Scope = $Scope; Force = $true; ErrorAction = 'Stop' }
-    $instMeta = Get-Command Install-Script -ErrorAction SilentlyContinue
-    if ($null -ne $instMeta -and $instMeta.Parameters.ContainsKey('AcceptLicense')) {
-        $instParams['AcceptLicense'] = $true
-    }
-    Install-Script @instParams
+    $ip = @{ Name = $Name; Scope = $Scope; Force = $true; ErrorAction = 'Stop' }
+    $im = Get-Command Install-Script -ErrorAction SilentlyContinue; if ($null -ne $im -and $im.Parameters.ContainsKey('AcceptLicense')) { $ip['AcceptLicense'] = $true }
+    Install-Script @ip
 }
 else {
-    $updParams = @{ Name = $Name; Force = $true; ErrorAction = 'Stop' }
-    $cmdMeta = Get-Command Update-Module -ErrorAction SilentlyContinue
-    if ($null -ne $cmdMeta -and $cmdMeta.Parameters.ContainsKey('AcceptLicense')) {
-        $updParams['AcceptLicense'] = $true
-    }
-    Update-Module @updParams
+    $p = @{ Name = $Name; Force = $true; ErrorAction = 'Stop' }
+    $m = Get-Command Update-Module -ErrorAction SilentlyContinue; if ($null -ne $m -and $m.Parameters.ContainsKey('AcceptLicense')) { $p['AcceptLicense'] = $true }
+    Update-Module @p
 }
 '@
-
-        if ([string]::IsNullOrWhiteSpace($hostExe)) {
-            & ([scriptblock]::Create($coreUpdateScript)) $name $type $scope $location
-        }
+        if ([string]::IsNullOrWhiteSpace($hostExe)) { & ([scriptblock]::Create($coreUpdateScript)) $name $type $scope $location }
         else {
-            $safeName  = $name.Replace("'", "''")
-            $safeType  = $type.Replace("'", "''")
-            $safeScope = $scope.Replace("'", "''")
-            $safeLoc   = $location.Replace("'", "''")
-
-            $childScript = @"
-try {
-    & {
-$coreUpdateScript
-    } '$safeName' '$safeType' '$safeScope' '$safeLoc'
-    exit 0
-}
-catch {
-    [Console]::Error.WriteLine(`$_.Exception.Message)
-    exit 1
-}
-"@
+            $childScript = "try { & {`n$coreUpdateScript`n} '$($name.Replace("'", "''"))' '$($type.Replace("'", "''"))' '$($scope.Replace("'", "''"))' '$($location.Replace("'", "''"))'; exit 0 } catch { [Console]::Error.WriteLine(`$_.Exception.Message); exit 1 }"
             $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($childScript))
             $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName               = $hostExe
-            $psi.Arguments              = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
-            $psi.UseShellExecute        = $false
-            $psi.CreateNoWindow         = $true
-            $psi.RedirectStandardOutput = $true
-            $psi.RedirectStandardError  = $true
-            if ($psi.EnvironmentVariables.ContainsKey('PSModulePath')) {
-                $psi.EnvironmentVariables.Remove('PSModulePath')
-            }
-
+            $psi.FileName = $hostExe; $psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            if ($psi.EnvironmentVariables.ContainsKey('PSModulePath')) { $psi.EnvironmentVariables.Remove('PSModulePath') }
             $proc = [System.Diagnostics.Process]::Start($psi)
-            $outTask = $proc.StandardOutput.ReadToEndAsync()
-            $errTask = $proc.StandardError.ReadToEndAsync()
-            $proc.WaitForExit()
-            $stdOut = $outTask.GetAwaiter().GetResult()
-            $stdErr = $errTask.GetAwaiter().GetResult()
-
-            if ($proc.ExitCode -ne 0) {
-                $errDetail = if (-not [string]::IsNullOrWhiteSpace($stdErr)) { $stdErr.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($stdOut)) { $stdOut.Trim() } else { "Target $edition host exited with code $($proc.ExitCode)." }
-                throw $errDetail
-            }
+            $outT = $proc.StandardOutput.ReadToEndAsync(); $errT = $proc.StandardError.ReadToEndAsync(); $proc.WaitForExit()
+            $stdOut = $outT.GetAwaiter().GetResult(); $stdErr = $errT.GetAwaiter().GetResult()
+            if ($proc.ExitCode -ne 0) { throw $(if (-not [string]::IsNullOrWhiteSpace($stdErr)) { $stdErr.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($stdOut)) { $stdOut.Trim() } else { "Target $edition host exited with code $($proc.ExitCode)." }) }
         }
-
         return "Updated $type '$name' ($edition)."
     }
-
     Invoke-AsyncTask -Work $work -ArgumentList @($item.Name, $item.Type, $item.Scope, $item.Location, $targetEdition, $targetExe) -OnComplete {
         param($res, $err, $state)
-        if ($err) { $lblStatus.Text = "Update failed: $err"; [Windows.Forms.MessageBox]::Show($form, "Update failed:`n$err", 'Error', 'OK', 'Error') | Out-Null }
-        else { $lblStatus.Text = ($res | Out-String).Trim(); Invoke-ScanLocalPackages }
+        if ($err) { Set-Status -Message "Update failed: $err" -Level 'Error'; [System.Windows.MessageBox]::Show($window, "Update failed:`n$err", 'Error', 'OK', 'Error') | Out-Null }
+        else { Set-Status -Message ($res | Out-String).Trim() -Level 'Success'; Invoke-ScanLocalPackages }
     }
-})
+}
 
-$btnUninstallLocal.Add_Click({
-    $selRow = if ($dgvLocal.SelectedRows.Count -gt 0) { $dgvLocal.SelectedRows[0] } else { $dgvLocal.CurrentRow }
-    if ($null -eq $selRow) {
-        [Windows.Forms.MessageBox]::Show($form, 'Select an installed script or module from the list first.', 'No Item Selected', 'OK', 'Information') | Out-Null
-        return
-    }
-    $item = $selRow.Tag
-    if ($null -eq $item) {
-        $idx = $selRow.Index
-        if ($idx -lt 0 -or $idx -ge $script:CurrentLocalResults.Count) { return }
-        $item = $script:CurrentLocalResults[$idx]
-    }
-
-    $isAllUsers = ($item.Scope -eq 'AllUsers') -or
-                  ($item.Location -like "$env:ProgramFiles*") -or
-                  (-not [string]::IsNullOrWhiteSpace(${env:ProgramFiles(x86)}) -and ($item.Location -like "${env:ProgramFiles(x86)}*"))
-    if ($isAllUsers -and (-not $script:IsAdmin)) {
-        [Windows.Forms.MessageBox]::Show($form, "'$($item.Name)' is installed in AllUsers scope. Click 'Elevate' in the top bar first.", 'Admin Required', 'OK', 'Warning') | Out-Null
-        return
-    }
-
+$invokeLocalUninstall = {
+    $item = $dgvLocal.SelectedItem
+    if ($null -eq $item) { [System.Windows.MessageBox]::Show($window, 'Select an installed script or module from the list first.', 'No Item Selected', 'OK', 'Information') | Out-Null; return }
+    $isAllUsers = ($item.Scope -eq 'AllUsers') -or ($item.Location -like "$env:ProgramFiles*") -or (-not [string]::IsNullOrWhiteSpace(${env:ProgramFiles(x86)}) -and ($item.Location -like "${env:ProgramFiles(x86)}*"))
+    if ($isAllUsers -and (-not $script:IsAdmin)) { [System.Windows.MessageBox]::Show($window, "'$($item.Name)' is installed in AllUsers scope. Click 'Elevate' in the top bar first.", 'Admin Required', 'OK', 'Warning') | Out-Null; return }
     $currentEdition = if ($PSVersionTable.PSEdition -eq 'Core') { 'PS 7.x' } else { 'PS 5.1' }
-    $hasEditionProp = ($item.PSObject.Properties.Name -contains 'Edition') -and (-not [string]::IsNullOrWhiteSpace($item.Edition))
-    $targetEdition  = if ($hasEditionProp) { [string]$item.Edition } else { Get-PSPackageEditionFromPath -Path $item.Location -DefaultEdition $currentEdition }
-
+    $targetEdition  = if (($item.PSObject.Properties.Name -contains 'Edition') -and (-not [string]::IsNullOrWhiteSpace($item.Edition))) { [string]$item.Edition } else { Get-PSPackageEditionFromPath -Path $item.Location -DefaultEdition $currentEdition }
     $targetExe = ''
     if ($targetEdition -ne $currentEdition) {
         $targetExe = Get-TargetHostExecutableForEdition -Edition $targetEdition
         if ([string]::IsNullOrWhiteSpace($targetExe) -or -not (Test-Path -LiteralPath $targetExe -PathType Leaf)) {
             if ($item.Type -eq 'Script') {
-                $orphanAsk = [Windows.Forms.MessageBox]::Show(
-                    $form,
-                    "$targetEdition is not installed on this PC, so '$($item.Name)' cannot be uninstalled via $targetEdition.`n`nRemove the orphaned script file and metadata directly from:`n$($item.Location)?",
-                    "$targetEdition Not Found",
-                    'YesNo',
-                    'Warning'
-                )
-                if ($orphanAsk -eq 'Yes') {
+                if ([System.Windows.MessageBox]::Show($window, "$targetEdition is not installed on this PC, so '$($item.Name)' cannot be uninstalled via $targetEdition.`n`nRemove the orphaned script file and metadata directly from:`n$($item.Location)?", "$targetEdition Not Found", 'YesNo', 'Warning') -eq 'Yes') {
                     try {
-                        $sf = Join-Path -Path $item.Location -ChildPath "$($item.Name).ps1"
-                        $xf = Join-Path -Path (Join-Path -Path $item.Location -ChildPath 'InstalledScriptInfos') -ChildPath "$($item.Name)_InstalledScriptInfo.xml"
+                        $sf = Join-Path $item.Location "$($item.Name).ps1"; $xf = Join-Path (Join-Path $item.Location 'InstalledScriptInfos') "$($item.Name)_InstalledScriptInfo.xml"
                         if (Test-Path -LiteralPath $sf -PathType Leaf) { Remove-Item -LiteralPath $sf -Force -ErrorAction Stop }
                         if (Test-Path -LiteralPath $xf -PathType Leaf) { Remove-Item -LiteralPath $xf -Force -ErrorAction Stop }
-                        $lblStatus.Text = "Removed orphaned $targetEdition script '$($item.Name)'."
-                        Invoke-ScanLocalPackages
-                    }
-                    catch {
-                        $lblStatus.Text = "Uninstall failed: $($_.Exception.Message)"
-                        [Windows.Forms.MessageBox]::Show($form, "Failed to remove orphaned files:`n$($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
-                    }
+                        Set-Status -Message "Removed orphaned $targetEdition script '$($item.Name)'." -Level 'Success'; Invoke-ScanLocalPackages
+                    } catch { Set-Status -Message "Uninstall failed: $($_.Exception.Message)" -Level 'Error'; [System.Windows.MessageBox]::Show($window, "Failed to remove orphaned files:`n$($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null }
                 }
             }
-            else {
-                [Windows.Forms.MessageBox]::Show(
-                    $form,
-                    "Cannot uninstall '$($item.Name)' because it is installed for $targetEdition, and the $targetEdition executable was not found on this PC.",
-                    "$targetEdition Not Found",
-                    'OK',
-                    'Warning'
-                ) | Out-Null
-            }
+            else { [System.Windows.MessageBox]::Show($window, "Cannot uninstall '$($item.Name)' because it is installed for $targetEdition, and the $targetEdition executable was not found on this PC.", "$targetEdition Not Found", 'OK', 'Warning') | Out-Null }
             return
         }
     }
-
-    if ([Windows.Forms.MessageBox]::Show($form, "Uninstall $($item.Type) '$($item.Name)' (v$($item.InstalledVersion), $targetEdition)?", 'Confirm Uninstall', 'YesNo', 'Warning') -ne 'Yes') { return }
-    $lblStatus.Text = "Uninstalling $($item.Type) '$($item.Name)' ($targetEdition)..."
+    if ([System.Windows.MessageBox]::Show($window, "Uninstall $($item.Type) '$($item.Name)' (v$($item.InstalledVersion), $targetEdition)?", 'Confirm Uninstall', 'YesNo', 'Warning') -ne 'Yes') { return }
+    Set-Status -Message "Uninstalling $($item.Type) '$($item.Name)' ($targetEdition)..." -Level 'Info'
 
     $work = {
         param($name, $type, $scope, $location, $edition, $hostExe)
-
         $coreUninstallScript = @'
 param([string]$Name, [string]$Type, [string]$Scope, [string]$Location)
-$ErrorActionPreference = 'Stop'
-$ConfirmPreference     = 'None'
-$ProgressPreference    = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'; $ConfirmPreference = 'None'; $ProgressPreference = 'SilentlyContinue'
 Import-Module PowerShellGet -Force -ErrorAction SilentlyContinue
-
 if ($Type -eq 'Script') {
-    $matched = @(Get-InstalledScript -Name $Name -ErrorAction SilentlyContinue | Where-Object {
-        [string]::IsNullOrWhiteSpace($Location) -or ($_.InstalledLocation -ieq $Location)
-    })
+    $matched = @(Get-InstalledScript -Name $Name -ErrorAction SilentlyContinue | Where-Object { [string]::IsNullOrWhiteSpace($Location) -or ($_.InstalledLocation -ieq $Location) })
     if ($matched.Count -gt 0) {
-        $uninstParams = @{ Name = $Name; Force = $true; ErrorAction = 'Stop' }
-        if ($matched[0].Version) {
-            $uninstParams['RequiredVersion'] = [string]$matched[0].Version
-        }
-        Uninstall-Script @uninstParams
-        return
+        $p = @{ Name = $Name; Force = $true; ErrorAction = 'Stop' }
+        if ($matched[0].Version) { $p['RequiredVersion'] = [string]$matched[0].Version }
+        Uninstall-Script @p; return
     }
-
     if (Get-Command Uninstall-PSResource -ErrorAction SilentlyContinue) {
-        $psRes = @(Get-InstalledPSResource -Name $Name -Scope $Scope -ErrorAction SilentlyContinue)
-        if ($psRes.Count -gt 0) {
-            Uninstall-PSResource -Name $Name -Scope $Scope -ErrorAction Stop
-            return
-        }
+        if (@(Get-InstalledPSResource -Name $Name -Scope $Scope -ErrorAction SilentlyContinue).Count -gt 0) { Uninstall-PSResource -Name $Name -Scope $Scope -ErrorAction Stop; return }
     }
-
-    $scriptFile = Join-Path -Path $Location -ChildPath "$Name.ps1"
-    $infoFile   = Join-Path -Path (Join-Path -Path $Location -ChildPath 'InstalledScriptInfos') -ChildPath "${Name}_InstalledScriptInfo.xml"
-    $removedAny = $false
-    if (Test-Path -LiteralPath $scriptFile -PathType Leaf) {
-        Remove-Item -LiteralPath $scriptFile -Force -ErrorAction Stop
-        $removedAny = $true
-    }
-    if (Test-Path -LiteralPath $infoFile -PathType Leaf) {
-        Remove-Item -LiteralPath $infoFile -Force -ErrorAction Stop
-        $removedAny = $true
-    }
-    if (-not $removedAny) {
-        throw "Script '$Name' was not found at '$Location'."
-    }
+    $sf = Join-Path $Location "$Name.ps1"; $xf = Join-Path (Join-Path $Location 'InstalledScriptInfos') "${Name}_InstalledScriptInfo.xml"; $removed = $false
+    if (Test-Path -LiteralPath $sf -PathType Leaf) { Remove-Item -LiteralPath $sf -Force -ErrorAction Stop; $removed = $true }
+    if (Test-Path -LiteralPath $xf -PathType Leaf) { Remove-Item -LiteralPath $xf -Force -ErrorAction Stop; $removed = $true }
+    if (-not $removed) { throw "Script '$Name' was not found at '$Location'." }
 }
 else {
     $matched = @(Get-InstalledModule -Name $Name -AllVersions -ErrorAction SilentlyContinue | Where-Object {
-        [string]::IsNullOrWhiteSpace($Location) -or
-        ($_.InstalledLocation -ieq $Location) -or
-        ($_.InstalledLocation -like "$Location\*") -or
-        ($Location -like "$($_.InstalledLocation)\*")
+        [string]::IsNullOrWhiteSpace($Location) -or ($_.InstalledLocation -ieq $Location) -or ($_.InstalledLocation -like "$Location\*") -or ($Location -like "$($_.InstalledLocation)\*")
     })
-
-    $uninstParams = @{ Name = $Name; Force = $true; ErrorAction = 'Stop' }
-    $cmdMeta = Get-Command Uninstall-Module -ErrorAction SilentlyContinue
-    if ($null -ne $cmdMeta -and $cmdMeta.Parameters.ContainsKey('AllVersions')) {
-        $uninstParams['AllVersions'] = $true
-    }
-    elseif ($matched.Count -gt 0 -and $matched[0].Version) {
-        $uninstParams['RequiredVersion'] = [string]$matched[0].Version
-    }
-    Uninstall-Module @uninstParams
+    $p = @{ Name = $Name; Force = $true; ErrorAction = 'Stop' }
+    $m = Get-Command Uninstall-Module -ErrorAction SilentlyContinue
+    if ($null -ne $m -and $m.Parameters.ContainsKey('AllVersions')) { $p['AllVersions'] = $true }
+    elseif ($matched.Count -gt 0 -and $matched[0].Version) { $p['RequiredVersion'] = [string]$matched[0].Version }
+    Uninstall-Module @p
 }
 '@
-
-        if ([string]::IsNullOrWhiteSpace($hostExe)) {
-            & ([scriptblock]::Create($coreUninstallScript)) $name $type $scope $location
-        }
+        if ([string]::IsNullOrWhiteSpace($hostExe)) { & ([scriptblock]::Create($coreUninstallScript)) $name $type $scope $location }
         else {
-            $safeName  = $name.Replace("'", "''")
-            $safeType  = $type.Replace("'", "''")
-            $safeScope = $scope.Replace("'", "''")
-            $safeLoc   = $location.Replace("'", "''")
-
-            $childScript = @"
-try {
-    & {
-$coreUninstallScript
-    } '$safeName' '$safeType' '$safeScope' '$safeLoc'
-    exit 0
-}
-catch {
-    [Console]::Error.WriteLine(`$_.Exception.Message)
-    exit 1
-}
-"@
+            $childScript = "try { & {`n$coreUninstallScript`n} '$($name.Replace("'", "''"))' '$($type.Replace("'", "''"))' '$($scope.Replace("'", "''"))' '$($location.Replace("'", "''"))'; exit 0 } catch { [Console]::Error.WriteLine(`$_.Exception.Message); exit 1 }"
             $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($childScript))
             $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName               = $hostExe
-            $psi.Arguments              = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
-            $psi.UseShellExecute        = $false
-            $psi.CreateNoWindow         = $true
-            $psi.RedirectStandardOutput = $true
-            $psi.RedirectStandardError  = $true
-            if ($psi.EnvironmentVariables.ContainsKey('PSModulePath')) {
-                $psi.EnvironmentVariables.Remove('PSModulePath')
-            }
-
+            $psi.FileName = $hostExe; $psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            if ($psi.EnvironmentVariables.ContainsKey('PSModulePath')) { $psi.EnvironmentVariables.Remove('PSModulePath') }
             $proc = [System.Diagnostics.Process]::Start($psi)
-            $outTask = $proc.StandardOutput.ReadToEndAsync()
-            $errTask = $proc.StandardError.ReadToEndAsync()
-            $proc.WaitForExit()
-            $stdOut = $outTask.GetAwaiter().GetResult()
-            $stdErr = $errTask.GetAwaiter().GetResult()
-
-            if ($proc.ExitCode -ne 0) {
-                $errDetail = if (-not [string]::IsNullOrWhiteSpace($stdErr)) { $stdErr.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($stdOut)) { $stdOut.Trim() } else { "Target $edition host exited with code $($proc.ExitCode)." }
-                throw $errDetail
-            }
+            $outT = $proc.StandardOutput.ReadToEndAsync(); $errT = $proc.StandardError.ReadToEndAsync(); $proc.WaitForExit()
+            $stdOut = $outT.GetAwaiter().GetResult(); $stdErr = $errT.GetAwaiter().GetResult()
+            if ($proc.ExitCode -ne 0) { throw $(if (-not [string]::IsNullOrWhiteSpace($stdErr)) { $stdErr.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($stdOut)) { $stdOut.Trim() } else { "Target $edition host exited with code $($proc.ExitCode)." }) }
         }
-
         return "Uninstalled $type '$name' ($edition)."
     }
-
     Invoke-AsyncTask -Work $work -ArgumentList @($item.Name, $item.Type, $item.Scope, $item.Location, $targetEdition, $targetExe) -OnComplete {
         param($res, $err, $state)
-        if ($err) { $lblStatus.Text = "Uninstall failed: $err"; [Windows.Forms.MessageBox]::Show($form, "Uninstall failed:`n$err", 'Error', 'OK', 'Error') | Out-Null }
-        else { $lblStatus.Text = ($res | Out-String).Trim(); Invoke-ScanLocalPackages }
+        if ($err) { Set-Status -Message "Uninstall failed: $err" -Level 'Error'; [System.Windows.MessageBox]::Show($window, "Uninstall failed:`n$err", 'Error', 'OK', 'Error') | Out-Null }
+        else { Set-Status -Message ($res | Out-String).Trim() -Level 'Success'; Invoke-ScanLocalPackages }
     }
-})
+}
 
-$btnOpenLocalFolder.Add_Click({
-    if ($dgvLocal.SelectedRows.Count -gt 0) {
-        $loc = $script:CurrentLocalResults[$dgvLocal.SelectedRows[0].Index].Location
-        if (Test-Path -LiteralPath $loc) { Start-Process explorer.exe -ArgumentList "`"$loc`"" }
+$invokeLocalOpenFolder = { $item = $dgvLocal.SelectedItem; if ($null -ne $item -and (Test-Path -LiteralPath $item.Location)) { Start-Process explorer.exe -ArgumentList "`"$($item.Location)`"" } }
+$invokeLocalOpenEditor = {
+    $item = $dgvLocal.SelectedItem; if ($null -eq $item) { return }
+    $tf = if ($item.Type -eq 'Script') { Join-Path $item.Location "$($item.Name).ps1" } else {
+        $psm = Get-ChildItem -LiteralPath $item.Location -Recurse -Include '*.psm1', '*.psd1' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($psm) { $psm.FullName } else { '' }
     }
-})
-
-$btnEditLocal.Add_Click({
-    if ($dgvLocal.SelectedRows.Count -gt 0) {
-        $item = $script:CurrentLocalResults[$dgvLocal.SelectedRows[0].Index]
-        $targetFile = if ($item.Type -eq 'Script') { Join-Path $item.Location "$($item.Name).ps1" }
-        else {
-            $psm = Get-ChildItem -LiteralPath $item.Location -Recurse -Include '*.psm1', '*.psd1' -File -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($psm) { $psm.FullName } else { '' }
-        }
-        if ($targetFile -and (Test-Path -LiteralPath $targetFile)) {
-            if (Get-Command code.cmd -ErrorAction SilentlyContinue) { Start-Process 'code.cmd' -ArgumentList "`"$targetFile`"" -WindowStyle Hidden }
-            else { Start-Process 'notepad.exe' -ArgumentList "`"$targetFile`"" }
-        }
+    if ($tf -and (Test-Path -LiteralPath $tf)) {
+        if (Get-Command code.cmd -ErrorAction SilentlyContinue) { Start-Process 'code.cmd' -ArgumentList "`"$tf`"" -WindowStyle Hidden }
+        else { Start-Process 'notepad.exe' -ArgumentList "`"$tf`"" }
     }
-})
+}
 
+$btnUpdateLocal.Add_Click($invokeLocalUpdate); $btnUninstallLocal.Add_Click($invokeLocalUninstall)
+$btnOpenLocalFolder.Add_Click($invokeLocalOpenFolder); $btnEditLocal.Add_Click($invokeLocalOpenEditor)
 $btnLocalShortcut.Add_Click({ Invoke-LocalCreateShortcut })
-$mnuLocalShortcut.Add_Click({ Invoke-LocalCreateShortcut })
-$mnuLocalEdit.Add_Click({ $btnEditLocal.PerformClick() })
-$mnuLocalFolder.Add_Click({ $btnOpenLocalFolder.PerformClick() })
-$mnuLocalUpdate.Add_Click({ $btnUpdateLocal.PerformClick() })
-$mnuLocalUninstall.Add_Click({ $btnUninstallLocal.PerformClick() })
+$mnuLocalShortcut.Add_Click({ Invoke-LocalCreateShortcut }); $mnuLocalEdit.Add_Click($invokeLocalOpenEditor)
+$mnuLocalFolder.Add_Click($invokeLocalOpenFolder); $mnuLocalUpdate.Add_Click($invokeLocalUpdate); $mnuLocalUninstall.Add_Click($invokeLocalUninstall)
 
-$dgvLocal.Add_CellMouseDown({
+$dgvLocal.Add_PreviewMouseRightButtonDown({
     param($s, $e)
-    if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Right -and $e.RowIndex -ge 0 -and $e.RowIndex -lt $dgvLocal.Rows.Count) {
-        $dgvLocal.ClearSelection()
-        $dgvLocal.Rows[$e.RowIndex].Selected = $true
-        if ($e.ColumnIndex -ge 0) {
-            $dgvLocal.CurrentCell = $dgvLocal.Rows[$e.RowIndex].Cells[$e.ColumnIndex]
-        }
-    }
+    $dep = $e.OriginalSource -as [System.Windows.DependencyObject]
+    while ($null -ne $dep -and -not ($dep -is [System.Windows.Controls.DataGridRow])) { $dep = [System.Windows.Media.VisualTreeHelper]::GetParent($dep) }
+    if ($dep -is [System.Windows.Controls.DataGridRow]) { $dgvLocal.SelectedItem = $dep.Item }
+})
+$dgvLocal.Add_MouseDoubleClick({
+    param($s, $e)
+    $dep = $e.OriginalSource -as [System.Windows.DependencyObject]
+    while ($null -ne $dep -and -not ($dep -is [System.Windows.Controls.DataGridRow])) { $dep = [System.Windows.Media.VisualTreeHelper]::GetParent($dep) }
+    if ($dep -is [System.Windows.Controls.DataGridRow]) { Invoke-LocalCreateShortcut }
 })
 
-$dgvLocal.Add_CellDoubleClick({
-    param($s, $e)
-    if ($e.RowIndex -ge 0) {
-        Invoke-LocalCreateShortcut
-    }
-})
-
-# ==============================================================================
-# 14. PUBLISHER EVENT HANDLERS
-# ==============================================================================
+# Publisher Events
 $btnPubClearLog.Add_Click({ $txtPubLog.Clear() })
-
-$cmbPubRecent.Add_SelectedIndexChanged({
+$cmbPubRecent.Add_SelectionChanged({
     if ($script:IsInitializing -or $script:SuppressEvents) { return }
-    $idx = $cmbPubRecent.SelectedIndex
-    $items = @($script:Config.PubRecentPackages)
+    $idx = $cmbPubRecent.SelectedIndex; $items = @($script:Config.PubRecentPackages)
     if ($idx -lt 0 -or $idx -ge $items.Count) { return }
-    $chosen = $items[$idx]
-    $isScript = ($chosen.Type -eq 'Script')
-
+    $chosen = $items[$idx]; $isScript = ($chosen.Type -eq 'Script')
     $script:SuppressEvents = $true
     try {
-        if ($isScript) { $rbPubScript.Checked = $true; $lblPubPath.Text = 'Script (.ps1):' }
-        else { $rbPubModule.Checked = $true; $lblPubPath.Text = 'Module Folder:' }
+        if ($isScript) { $rbPubScript.IsChecked = $true; $lblPubPath.Text = 'Script (.ps1):' }
+        else { $rbPubModule.IsChecked = $true; $lblPubPath.Text = 'Module Folder:' }
         $txtPubPath.Text = $chosen.Path
-    }
-    finally { $script:SuppressEvents = $false }
-
+    } finally { $script:SuppressEvents = $false }
     Write-PubLog "Switched to recent $($chosen.Type.ToLower()): $($chosen.Path)"
     Add-PubRecentPackage -Path $chosen.Path -Type $chosen.Type
     Import-PubTargetMetadata -TargetPath $chosen.Path -IsScript $isScript
 })
+$btnPubClearRecent.Add_Click({ $script:Config.PubRecentPackages = @(); Refresh-PubRecentDropdown; Save-PubStateToConfig; Write-PubLog 'Cleared Recent Packages history.' 'INFO' })
 
-$btnPubClearRecent.Add_Click({
-    $script:Config.PubRecentPackages = @()
-    Refresh-PubRecentDropdown
-    Save-PubStateToConfig
-    Write-PubLog 'Cleared Recent Packages history.' 'INFO'
-})
-
-$rbPubScript.Add_CheckedChanged({
-    if ($rbPubScript.Checked) {
-        $lblPubPath.Text = 'Script (.ps1):'
-        if (-not $script:IsInitializing -and -not $script:SuppressEvents) {
-            $script:Config.PubLastModulePath = $txtPubPath.Text.Trim()
-            $txtPubPath.Text = $script:Config.PubLastScriptPath
-            Refresh-PubRecentDropdown -SelectPath $txtPubPath.Text
-            Save-PubStateToConfig
-            if (-not [string]::IsNullOrWhiteSpace($txtPubPath.Text)) { Import-PubTargetMetadata -TargetPath $txtPubPath.Text -IsScript $true -QuietMissing }
-            else { $lblPubLiveVer.Text = 'Live Gallery Version: Not checked'; Clear-PubMetadataFields -ApplyShareableDefaults $true }
-        }
+$rbPubScript.Add_Checked({
+    $lblPubPath.Text = 'Script (.ps1):'
+    if (-not $script:IsInitializing -and -not $script:SuppressEvents) {
+        $script:Config.PubLastModulePath = $txtPubPath.Text.Trim(); $txtPubPath.Text = $script:Config.PubLastScriptPath
+        Refresh-PubRecentDropdown -SelectPath $txtPubPath.Text; Save-PubStateToConfig
+        if (-not [string]::IsNullOrWhiteSpace($txtPubPath.Text)) { Import-PubTargetMetadata -TargetPath $txtPubPath.Text -IsScript $true -QuietMissing }
+        else { $lblPubLiveVer.Text = 'Live Gallery Version: Not checked'; Clear-PubMetadataFields -ApplyShareableDefaults $true }
     }
 })
-
-$rbPubModule.Add_CheckedChanged({
-    if ($rbPubModule.Checked) {
-        $lblPubPath.Text = 'Module Folder:'
-        if (-not $script:IsInitializing -and -not $script:SuppressEvents) {
-            $script:Config.PubLastScriptPath = $txtPubPath.Text.Trim()
-            $txtPubPath.Text = $script:Config.PubLastModulePath
-            Refresh-PubRecentDropdown -SelectPath $txtPubPath.Text
-            Save-PubStateToConfig
-            if (-not [string]::IsNullOrWhiteSpace($txtPubPath.Text)) { Import-PubTargetMetadata -TargetPath $txtPubPath.Text -IsScript $false -QuietMissing }
-            else { $lblPubLiveVer.Text = 'Live Gallery Version: Not checked'; Clear-PubMetadataFields -ApplyShareableDefaults $true }
-        }
+$rbPubModule.Add_Checked({
+    $lblPubPath.Text = 'Module Folder:'
+    if (-not $script:IsInitializing -and -not $script:SuppressEvents) {
+        $script:Config.PubLastScriptPath = $txtPubPath.Text.Trim(); $txtPubPath.Text = $script:Config.PubLastModulePath
+        Refresh-PubRecentDropdown -SelectPath $txtPubPath.Text; Save-PubStateToConfig
+        if (-not [string]::IsNullOrWhiteSpace($txtPubPath.Text)) { Import-PubTargetMetadata -TargetPath $txtPubPath.Text -IsScript $false -QuietMissing }
+        else { $lblPubLiveVer.Text = 'Live Gallery Version: Not checked'; Clear-PubMetadataFields -ApplyShareableDefaults $true }
     }
 })
-
-$txtPubPath.Add_Leave({
+$txtPubPath.Add_LostFocus({
     $typedPath = $txtPubPath.Text.Trim()
     if (-not [string]::IsNullOrWhiteSpace($typedPath)) {
-        $isScript = $rbPubScript.Checked
+        $isScript = [bool]$rbPubScript.IsChecked
         $exists = if ($isScript) { Test-Path -LiteralPath $typedPath -PathType Leaf } else { Test-Path -LiteralPath $typedPath -PathType Container }
-        if ($exists) {
-            Add-PubRecentPackage -Path $typedPath -Type $(if ($isScript) { 'Script' } else { 'Module' })
-            Import-PubTargetMetadata -TargetPath $typedPath -IsScript $isScript -QuietMissing
-            return
-        }
+        if ($exists) { Add-PubRecentPackage -Path $typedPath -Type $(if ($isScript) { 'Script' } else { 'Module' }); Import-PubTargetMetadata -TargetPath $typedPath -IsScript $isScript -QuietMissing; return }
     }
     Save-PubStateToConfig
 })
 
 $btnPubBrowse.Add_Click({
-    if ($rbPubScript.Checked) {
-        $dlg = New-Object System.Windows.Forms.OpenFileDialog
-        $dlg.Filter = 'PowerShell Scripts (*.ps1)|*.ps1|All Files (*.*)|*.*'
-        $dlg.Title = 'Select a PowerShell Script to Publish'
+    if ([bool]$rbPubScript.IsChecked) {
+        $dlg = New-Object Microsoft.Win32.OpenFileDialog
+        $dlg.Filter = 'PowerShell Scripts (*.ps1)|*.ps1|All Files (*.*)|*.*'; $dlg.Title = 'Select a PowerShell Script to Publish'
         $cur = $txtPubPath.Text.Trim()
-        if (-not [string]::IsNullOrWhiteSpace($cur)) {
-            $pDir = Split-Path $cur -Parent
-            if (-not [string]::IsNullOrWhiteSpace($pDir) -and (Test-Path -LiteralPath $pDir -PathType Container)) { $dlg.InitialDirectory = $pDir }
-        }
-        if ($dlg.ShowDialog() -eq 'OK') {
-            $txtPubPath.Text = $dlg.FileName
-            Add-PubRecentPackage -Path $dlg.FileName -Type 'Script'
-            Write-PubLog "Selected script: $($dlg.FileName)"
-            Import-PubTargetMetadata -TargetPath $dlg.FileName -IsScript $true
-        }
+        if (-not [string]::IsNullOrWhiteSpace($cur)) { $pDir = Split-Path $cur -Parent; if (-not [string]::IsNullOrWhiteSpace($pDir) -and (Test-Path -LiteralPath $pDir -PathType Container)) { $dlg.InitialDirectory = $pDir } }
+        if ($dlg.ShowDialog($window) -eq $true) { $txtPubPath.Text = $dlg.FileName; Add-PubRecentPackage -Path $dlg.FileName -Type 'Script'; Write-PubLog "Selected script: $($dlg.FileName)"; Import-PubTargetMetadata -TargetPath $dlg.FileName -IsScript $true }
     }
     else {
-        $fbd = New-Object System.Windows.Forms.FolderBrowserDialog
-        $fbd.Description = 'Select the PowerShell Module Folder (must match your .psd1/.psm1 name)'
-        $fbd.ShowNewFolderButton = $false
-        $cur = $txtPubPath.Text.Trim()
-        if (-not [string]::IsNullOrWhiteSpace($cur) -and (Test-Path -LiteralPath $cur -PathType Container)) { $fbd.SelectedPath = $cur }
-        if ($fbd.ShowDialog() -eq 'OK') {
-            $txtPubPath.Text = $fbd.SelectedPath
-            Add-PubRecentPackage -Path $fbd.SelectedPath -Type 'Module'
-            Write-PubLog "Selected module folder: $($fbd.SelectedPath)"
-            Import-PubTargetMetadata -TargetPath $fbd.SelectedPath -IsScript $false
-        }
+        $chosenDir = Select-FolderPathDialog -Title 'Select the PowerShell Module Folder (must match your .psd1/.psm1 name)' -InitialPath $txtPubPath.Text.Trim() -Owner $window
+        if (-not [string]::IsNullOrWhiteSpace($chosenDir)) { $txtPubPath.Text = $chosenDir; Add-PubRecentPackage -Path $chosenDir -Type 'Module'; Write-PubLog "Selected module folder: $chosenDir"; Import-PubTargetMetadata -TargetPath $chosenDir -IsScript $false }
     }
 })
 
@@ -5344,17 +4030,10 @@ $stepPubVersion = {
     param([string]$Part)
     $raw = $txtPubVersion.Text.Trim()
     if ($raw -match '^(\d+)(?:\.(\d+))?(?:\.(\d+))?') {
-        $maj = [int]$Matches[1]
-        $min = if ($Matches[2]) { [int]$Matches[2] } else { 0 }
-        $pat = if ($Matches[3]) { [int]$Matches[3] } else { 0 }
+        $maj = [int]$Matches[1]; $min = if ($Matches[2]) { [int]$Matches[2] } else { 0 }; $pat = if ($Matches[3]) { [int]$Matches[3] } else { 0 }
         switch ($Part) { 'Major' { $maj++; $min = 0; $pat = 0 } 'Minor' { $min++; $pat = 0 } 'Patch' { $pat++ } }
-        $txtPubVersion.Text = "$maj.$min.$pat"
-        Write-PubLog "Version bumped ($Part): $raw -> $($txtPubVersion.Text)"
-    }
-    else {
-        $txtPubVersion.Text = '1.0.0'
-        Write-PubLog "Invalid version format '$raw'. Reset to 1.0.0." 'WARN'
-    }
+        $txtPubVersion.Text = "$maj.$min.$pat"; Write-PubLog "Version bumped ($Part): $raw -> $($txtPubVersion.Text)"
+    } else { $txtPubVersion.Text = '1.0.0'; Write-PubLog "Invalid version format '$raw'. Reset to 1.0.0." 'WARN' }
 }
 $btnPubBumpMajor.Add_Click({ & $stepPubVersion 'Major' })
 $btnPubBumpMinor.Add_Click({ & $stepPubVersion 'Minor' })
@@ -5362,316 +4041,182 @@ $btnPubBumpPatch.Add_Click({ & $stepPubVersion 'Patch' })
 
 $btnPubSaveAuthor.Add_Click({
     $auth = $txtPubAuthor.Text.Trim()
-    if ([string]::IsNullOrWhiteSpace($auth)) { [Windows.Forms.MessageBox]::Show('Enter your username first.', 'Empty Author', 'OK', 'Warning') | Out-Null; return }
-    $script:Config.Username = $auth
-    $txtSetUser.Text = $auth
-    $txtPubUser.Text = $auth
-    Save-AppConfig
-    Update-HeaderStatusBadges
+    if ([string]::IsNullOrWhiteSpace($auth)) { [System.Windows.MessageBox]::Show($window, 'Enter your username first.', 'Empty Author', 'OK', 'Warning') | Out-Null; return }
+    $script:Config.Username = $auth; $txtSetUser.Text = $auth; $txtPubUser.Text = $auth; Save-AppConfig; Update-HeaderStatusBadges
     Write-PubLog "Saved default author '$auth' to shared config.json." 'SUCCESS'
-    [Windows.Forms.MessageBox]::Show("Saved '$auth' as your default Author for future sessions.", 'Author Saved', 'OK', 'Information') | Out-Null
+    [System.Windows.MessageBox]::Show($window, "Saved '$auth' as your default Author for future sessions.", 'Author Saved', 'OK', 'Information') | Out-Null
 })
 
 $btnPubSaveMeta.Add_Click({
-    $targetPath = $txtPubPath.Text.Trim()
-    $isScript   = $rbPubScript.Checked
-
-    if ($isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Leaf)) {
-        [Windows.Forms.MessageBox]::Show('Please select a valid .ps1 file first.', 'Missing File', 'OK', 'Warning') | Out-Null
-        return
-    }
-    if (-not $isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Container)) {
-        [Windows.Forms.MessageBox]::Show('Please select a valid module folder first.', 'Missing Folder', 'OK', 'Warning') | Out-Null
-        return
-    }
-
-    if ([string]::IsNullOrWhiteSpace($txtPubDesc.Text)) {
-        Write-PubLog 'Cannot save metadata: Description field is empty.' 'WARN'
-        [Windows.Forms.MessageBox]::Show('Description cannot be empty. Please enter a description before saving metadata to the file.', 'Empty Description', 'OK', 'Warning') | Out-Null
-        $txtPubDesc.Focus()
-        return
-    }
-
-    if ([string]::IsNullOrWhiteSpace($txtPubVersion.Text) -or [string]::IsNullOrWhiteSpace($txtPubAuthor.Text)) {
-        [Windows.Forms.MessageBox]::Show('Version, Author, and Description are required fields.', 'Missing Metadata', 'OK', 'Warning') | Out-Null
-        return
-    }
-
+    $targetPath = $txtPubPath.Text.Trim(); $isScript = [bool]$rbPubScript.IsChecked
+    if ($isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Leaf)) { [System.Windows.MessageBox]::Show($window, 'Please select a valid .ps1 file first.', 'Missing File', 'OK', 'Warning') | Out-Null; return }
+    if (-not $isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Container)) { [System.Windows.MessageBox]::Show($window, 'Please select a valid module folder first.', 'Missing Folder', 'OK', 'Warning') | Out-Null; return }
+    if ([string]::IsNullOrWhiteSpace($txtPubDesc.Text)) { Write-PubLog 'Cannot save metadata: Description field is empty.' 'WARN'; [System.Windows.MessageBox]::Show($window, 'Description cannot be empty.', 'Empty Description', 'OK', 'Warning') | Out-Null; [void]$txtPubDesc.Focus(); return }
+    if ([string]::IsNullOrWhiteSpace($txtPubVersion.Text) -or [string]::IsNullOrWhiteSpace($txtPubAuthor.Text)) { [System.Windows.MessageBox]::Show($window, 'Version, Author, and Description are required fields.', 'Missing Metadata', 'OK', 'Warning') | Out-Null; return }
     try {
-        if ($isScript) {
-            Sync-PubScriptMetadata -FilePath $targetPath
-            $fileLabel = Split-Path $targetPath -Leaf
-        }
-        else {
-            Sync-PubModuleMetadata -FolderPath $targetPath
-            $fileLabel = "$(Split-Path $targetPath -Leaf).psd1"
-        }
-
-        $lblPubUploadState.Text = 'Status: Metadata Saved'
-        Write-PubLog "Successfully wrote updated metadata to '$fileLabel'." 'SUCCESS'
-        [Windows.Forms.MessageBox]::Show("Metadata changes have been written to '$fileLabel'.", 'Metadata Saved', 'OK', 'Information') | Out-Null
-    }
-    catch {
-        $lblPubUploadState.Text = 'Status: Save Failed'
-        Write-PubLog "Failed to write metadata: $($_.Exception.Message)" 'ERROR'
-        [Windows.Forms.MessageBox]::Show("Failed to save metadata:`n$($_.Exception.Message)", 'Save Error', 'OK', 'Error') | Out-Null
-    }
+        if ($isScript) { Sync-PubScriptMetadata -FilePath $targetPath; $fileLabel = Split-Path $targetPath -Leaf }
+        else { Sync-PubModuleMetadata -FolderPath $targetPath; $fileLabel = "$(Split-Path $targetPath -Leaf).psd1" }
+        $lblPubUploadState.Text = 'Status: Metadata Saved'; Write-PubLog "Successfully wrote updated metadata to '$fileLabel'." 'SUCCESS'
+        [System.Windows.MessageBox]::Show($window, "Metadata changes have been written to '$fileLabel'.", 'Metadata Saved', 'OK', 'Information') | Out-Null
+    } catch { $lblPubUploadState.Text = 'Status: Save Failed'; Write-PubLog "Failed to write metadata: $($_.Exception.Message)" 'ERROR'; [System.Windows.MessageBox]::Show($window, "Failed to save metadata:`n$($_.Exception.Message)", 'Save Error', 'OK', 'Error') | Out-Null }
 })
 
 $btnPubRepairTls.Add_Click({
-    if (-not $script:IsAdmin) {
-        [Windows.Forms.MessageBox]::Show('Click Elevate in the top bar first to update .NET TLS registry settings and Gallery modules.', 'Administrator Required', 'OK', 'Warning') | Out-Null; return
-    }
-    Set-PubUiBusyState -IsBusy $true
-    $lblPubUploadState.Text = 'Status: Checking TLS & Tools...'
-    [Windows.Forms.Application]::DoEvents()
-    try {
-        Enable-DotNetStrongCrypto -VerboseOutput | Out-Null
-        if (-not (Get-Command Publish-PSResource -ErrorAction SilentlyContinue)) {
-            Write-PubLog 'Installing NuGet provider and Microsoft.PowerShell.PSResourceGet...'
-            [Windows.Forms.Application]::DoEvents()
-            Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -ErrorAction Stop | Out-Null
-            Install-Module -Name Microsoft.PowerShell.PSResourceGet -Repository PSGallery -Force -AllowClobber -ErrorAction Stop
-            Import-Module Microsoft.PowerShell.PSResourceGet -Force -ErrorAction Stop
-            Write-PubLog 'Installed Microsoft.PowerShell.PSResourceGet successfully!' 'SUCCESS'
+    if (-not $script:IsAdmin) { [System.Windows.MessageBox]::Show($window, 'Click Elevate in the top bar first to update .NET TLS registry settings and Gallery modules.', 'Administrator Required', 'OK', 'Warning') | Out-Null; return }
+    Set-PubUiBusyState -IsBusy $true; $lblPubUploadState.Text = 'Status: Checking TLS & Tools...'; Write-PubLog 'Checking .NET Strong Cryptography and PowerShell Gallery tools...'
+    $work = {
+        $ErrorActionPreference = 'Stop'; $logs = New-Object System.Collections.Generic.List[string]
+        foreach ($path in @('HKLM:\SOFTWARE\Microsoft\.NETFramework\v4.0.30319', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\.NETFramework\v4.0.30319')) {
+            if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
+            $props = Get-ItemProperty -Path $path -ErrorAction SilentlyContinue
+            if ($props.SchUseStrongCrypto -ne 1) { Set-ItemProperty -Path $path -Name 'SchUseStrongCrypto' -Value 1 -Type DWord -Force; $logs.Add("Updated SchUseStrongCrypto at $path") }
+            if ($props.SystemDefaultTlsVersions -ne 1) { Set-ItemProperty -Path $path -Name 'SystemDefaultTlsVersions' -Value 1 -Type DWord -Force; $logs.Add("Updated SystemDefaultTlsVersions at $path") }
         }
-        else { Write-PubLog 'Microsoft.PowerShell.PSResourceGet is already installed and ready.' 'SUCCESS' }
-        $lblPubUploadState.Text = 'Status: Tools Ready'
-        [Windows.Forms.MessageBox]::Show('TLS 1.2+ Strong Cryptography and PowerShell Gallery tools are configured and ready!', 'Repair Complete', 'OK', 'Information') | Out-Null
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        if (-not (Get-Command Publish-PSResource -ErrorAction SilentlyContinue)) {
+            $logs.Add('Installing NuGet provider and Microsoft.PowerShell.PSResourceGet...')
+            Install-PackageProvider -Name NuGet -MinimumVersion '2.8.5.201' -Force -ErrorAction Stop | Out-Null
+            Install-Module -Name Microsoft.PowerShell.PSResourceGet -Repository PSGallery -Force -AllowClobber -ErrorAction Stop
+            $logs.Add('Installed Microsoft.PowerShell.PSResourceGet successfully!')
+        } else { $logs.Add('Microsoft.PowerShell.PSResourceGet is already installed and ready.') }
+        return @($logs)
     }
-    catch {
-        $lblPubUploadState.Text = 'Status: Repair Failed'
-        Write-PubLog "TLS / Tool repair failed: $($_.Exception.Message)" 'ERROR'
-        [Windows.Forms.MessageBox]::Show("Repair failed:`n$($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+    Invoke-AsyncTask -Work $work -OnComplete {
+        param($res, $err, $state)
+        Set-PubUiBusyState -IsBusy $false
+        if ($err) { $lblPubUploadState.Text = 'Status: Repair Failed'; Write-PubLog "TLS / Tool repair failed: $err" 'ERROR'; [System.Windows.MessageBox]::Show($window, "Repair failed:`n$err", 'Error', 'OK', 'Error') | Out-Null }
+        else {
+            foreach ($line in @($res | Where-Object { $_ })) { Write-PubLog $line 'SUCCESS' }
+            Import-Module Microsoft.PowerShell.PSResourceGet -Force -ErrorAction SilentlyContinue
+            $lblPubUploadState.Text = 'Status: Tools Ready'
+            [System.Windows.MessageBox]::Show($window, 'TLS 1.2+ Strong Cryptography and PowerShell Gallery tools are configured and ready!', 'Repair Complete', 'OK', 'Information') | Out-Null
+        }
     }
-    finally { Set-PubUiBusyState -IsBusy $false }
 })
 
 $btnPubCheckLive.Add_Click({
-    $targetPath = $txtPubPath.Text.Trim()
-    $repo = if ([string]::IsNullOrWhiteSpace($txtPubRepo.Text)) { 'PSGallery' } else { $txtPubRepo.Text.Trim() }
-    $isScript = $rbPubScript.Checked
-    if ($isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Leaf)) { [Windows.Forms.MessageBox]::Show('Select a valid .ps1 file first.', 'Missing File', 'OK', 'Warning') | Out-Null; return }
-    if (-not $isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Container)) { [Windows.Forms.MessageBox]::Show('Select a valid module folder first.', 'Missing Folder', 'OK', 'Warning') | Out-Null; return }
-
+    $targetPath = $txtPubPath.Text.Trim(); $repo = if ([string]::IsNullOrWhiteSpace($txtPubRepo.Text)) { 'PSGallery' } else { $txtPubRepo.Text.Trim() }; $isScript = [bool]$rbPubScript.IsChecked
+    if ($isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Leaf)) { [System.Windows.MessageBox]::Show($window, 'Select a valid .ps1 file first.', 'Missing File', 'OK', 'Warning') | Out-Null; return }
+    if (-not $isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Container)) { [System.Windows.MessageBox]::Show($window, 'Select a valid module folder first.', 'Missing Folder', 'OK', 'Warning') | Out-Null; return }
     $pkgName = if ($isScript) { [System.IO.Path]::GetFileNameWithoutExtension($targetPath) } else { Split-Path $targetPath -Leaf }
-    Set-PubUiBusyState -IsBusy $true
-    $lblPubLiveVer.Text = 'Live Gallery Version: Checking...'
-    $lblPubUploadState.Text = "Status: Querying $repo..."
-    Write-PubLog "Checking live version of '$pkgName' on $repo..."
-
+    Set-PubUiBusyState -IsBusy $true; $lblPubLiveVer.Text = 'Live Gallery Version: Checking...'; $lblPubUploadState.Text = "Status: Querying $repo..."; Write-PubLog "Checking live version of '$pkgName' on $repo..."
     $work = {
         param($name, $repoName, $isScriptPkg)
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        $versions = @()
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $versions = @()
         if (Get-Command Find-PSResource -ErrorAction SilentlyContinue) {
             try { foreach ($i in @(Find-PSResource -Name $name -Repository $repoName -ErrorAction Stop)) { if ($i.Version) { $versions += [version]$i.Version } } }
             catch { if ($_.Exception.Message -notmatch 'not found|No match|could not be found') { throw } }
         }
         elseif ($repoName -ieq 'PSGallery') {
-            $feed = Invoke-RestMethod -Uri "https://www.powershellgallery.com/api/v2/FindPackagesById()?id='$([Uri]::EscapeDataString($name))'" -Method Get -TimeoutSec 15 -ErrorAction Stop
-            foreach ($e in @($feed)) {
+            foreach ($e in @(Invoke-RestMethod -Uri "https://www.powershellgallery.com/api/v2/FindPackagesById()?id='$([Uri]::EscapeDataString($name))'" -Method Get -TimeoutSec 15 -ErrorAction Stop)) {
                 $vProp = $e.PSObject.Properties['properties']
-                if ($null -ne $vProp -and $null -ne $vProp.Value) {
-                    $verVal = $vProp.Value.PSObject.Properties['Version']
-                    if ($null -ne $verVal -and ([string]$verVal.Value -match '^(\d+\.\d+(?:\.\d+)?(?:\.\d+)?)')) { $versions += [version]$Matches[1] }
-                }
+                if ($null -ne $vProp -and $null -ne $vProp.Value) { $verVal = $vProp.Value.PSObject.Properties['Version']; if ($null -ne $verVal -and ([string]$verVal.Value -match '^(\d+\.\d+(?:\.\d+)?(?:\.\d+)?)')) { $versions += [version]$Matches[1] } }
             }
         }
-        elseif ($isScriptPkg) {
-            try { $r = Find-Script -Name $name -Repository $repoName -ErrorAction Stop; if ($r -and $r.Version) { $versions += [version]$r.Version } } catch { }
-        }
-        else {
-            try { $r = Find-Module -Name $name -Repository $repoName -ErrorAction Stop; if ($r -and $r.Version) { $versions += [version]$r.Version } } catch { }
-        }
+        elseif ($isScriptPkg) { try { $r = Find-Script -Name $name -Repository $repoName -ErrorAction Stop; if ($r -and $r.Version) { $versions += [version]$r.Version } } catch { } }
+        else { try { $r = Find-Module -Name $name -Repository $repoName -ErrorAction Stop; if ($r -and $r.Version) { $versions += [version]$r.Version } } catch { } }
         if ($versions.Count -eq 0) { return '' }
         return ($versions | Sort-Object -Descending | Select-Object -First 1).ToString()
     }
-
     Invoke-AsyncTask -Work $work -ArgumentList @($pkgName, $repo, $isScript) -State @{ PkgName = $pkgName; Repo = $repo } -OnComplete {
         param($res, $err, $state)
         Set-PubUiBusyState -IsBusy $false
-        if ($err) {
-            $lblPubLiveVer.Text = 'Live Gallery Version: Lookup failed'
-            $lblPubUploadState.Text = 'Status: Lookup Failed'
-            Write-PubLog "Live version lookup failed: $err" 'ERROR'
-            return
-        }
+        if ($err) { $lblPubLiveVer.Text = 'Live Gallery Version: Lookup failed'; $lblPubUploadState.Text = 'Status: Lookup Failed'; Write-PubLog "Live version lookup failed: $err" 'ERROR'; return }
         $liveVerStr = ($res | Out-String).Trim()
-        if ([string]::IsNullOrWhiteSpace($liveVerStr)) {
-            $lblPubLiveVer.Text = 'Live Gallery Version: Not published yet'
-            $lblPubUploadState.Text = 'Status: New Package'
-            Write-PubLog "Package '$($state.PkgName)' not found on $($state.Repo) (ready for initial publish)." 'INFO'
-            return
-        }
-        $liveVer  = [version]$liveVerStr
-        $localRaw = $txtPubVersion.Text.Trim()
+        if ([string]::IsNullOrWhiteSpace($liveVerStr)) { $lblPubLiveVer.Text = 'Live Gallery Version: Not published yet'; $lblPubUploadState.Text = 'Status: New Package'; Write-PubLog "Package '$($state.PkgName)' not found on $($state.Repo) (ready for initial publish)." 'INFO'; return }
+        $liveVer = [version]$liveVerStr; $localRaw = $txtPubVersion.Text.Trim()
         $localVer = if ($localRaw -match '^(\d+\.\d+(?:\.\d+)?(?:\.\d+)?)') { [version]$Matches[1] } else { [version]'0.0.0' }
-        if ($localVer -gt $liveVer) {
-            $lblPubLiveVer.Text = "Live Gallery Version: v$liveVer (OK)"
-            $lblPubUploadState.Text = 'Status: Version OK'
-            Write-PubLog "Version check PASSED: Local v$localVer > live v$liveVer." 'SUCCESS'
-        }
+        if ($localVer -gt $liveVer) { $lblPubLiveVer.Text = "Live Gallery Version: v$liveVer (OK)"; $lblPubUploadState.Text = 'Status: Version OK'; Write-PubLog "Version check PASSED: Local v$localVer > live v$liveVer." 'SUCCESS' }
         else {
-            $lblPubLiveVer.Text = "Live Gallery Version: v$liveVer (Bump needed!)"
-            $lblPubUploadState.Text = 'Status: Version Conflict'
+            $lblPubLiveVer.Text = "Live Gallery Version: v$liveVer (Bump needed!)"; $lblPubUploadState.Text = 'Status: Version Conflict'
             Write-PubLog "Version WARNING: Local v$localVer <= live v$liveVer on $($state.Repo)!" 'WARN'
-            $base = if ($liveVer -ge $localVer) { $liveVer } else { $localVer }
-            $nextPatch = if ($base.Build -ge 0) { $base.Build + 1 } else { 1 }
-            $suggested = "$($base.Major).$($base.Minor).$nextPatch"
-            if ([Windows.Forms.MessageBox]::Show("'$($state.PkgName)' is already at v$liveVer on $($state.Repo). Auto-bump local version to v$suggested now?", 'Live Version Warning', 'YesNo', 'Warning') -eq 'Yes') {
-                $txtPubVersion.Text = $suggested
-                $lblPubLiveVer.Text = "Live Gallery Version: v$liveVer (OK)"
-                $lblPubUploadState.Text = "Status: Bumped to v$suggested"
-                Write-PubLog "Auto-bumped local version to v$suggested." 'SUCCESS'
+            $base = if ($liveVer -ge $localVer) { $liveVer } else { $localVer }; $nextPatch = if ($base.Build -ge 0) { $base.Build + 1 } else { 1 }; $suggested = "$($base.Major).$($base.Minor).$nextPatch"
+            if ([System.Windows.MessageBox]::Show($window, "'$($state.PkgName)' is already at v$liveVer on $($state.Repo). Auto-bump local version to v$suggested now?", 'Live Version Warning', 'YesNo', 'Warning') -eq 'Yes') {
+                $txtPubVersion.Text = $suggested; $lblPubLiveVer.Text = "Live Gallery Version: v$liveVer (OK)"; $lblPubUploadState.Text = "Status: Bumped to v$suggested"; Write-PubLog "Auto-bumped local version to v$suggested." 'SUCCESS'
             }
         }
     }
 })
 
 $btnPubValidate.Add_Click({
-    $targetPath = $txtPubPath.Text.Trim()
-    $isScript   = $rbPubScript.Checked
-    if ($isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Leaf)) { [Windows.Forms.MessageBox]::Show('Select a valid .ps1 file first.', 'Missing File', 'OK', 'Warning') | Out-Null; return }
-    if (-not $isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Container)) { [Windows.Forms.MessageBox]::Show('Select a valid module folder first.', 'Missing Folder', 'OK', 'Warning') | Out-Null; return }
-
+    $targetPath = $txtPubPath.Text.Trim(); $isScript = [bool]$rbPubScript.IsChecked
+    if ($isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Leaf)) { [System.Windows.MessageBox]::Show($window, 'Select a valid .ps1 file first.', 'Missing File', 'OK', 'Warning') | Out-Null; return }
+    if (-not $isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Container)) { [System.Windows.MessageBox]::Show($window, 'Select a valid module folder first.', 'Missing Folder', 'OK', 'Warning') | Out-Null; return }
     Add-PubRecentPackage -Path $targetPath -Type $(if ($isScript) { 'Script' } else { 'Module' })
     try {
-        if ($chkPubAutoMeta.Checked) {
-            if ([string]::IsNullOrWhiteSpace($txtPubDesc.Text) -or [string]::IsNullOrWhiteSpace($txtPubVersion.Text) -or [string]::IsNullOrWhiteSpace($txtPubAuthor.Text)) {
-                throw 'Version, Author, and Description are required fields.'
-            }
+        if ([bool]$chkPubAutoMeta.IsChecked) {
+            if ([string]::IsNullOrWhiteSpace($txtPubDesc.Text) -or [string]::IsNullOrWhiteSpace($txtPubVersion.Text) -or [string]::IsNullOrWhiteSpace($txtPubAuthor.Text)) { throw 'Version, Author, and Description are required fields.' }
             if ($isScript) { Sync-PubScriptMetadata -FilePath $targetPath } else { Sync-PubModuleMetadata -FolderPath $targetPath }
         }
         if ($isScript) {
             $r = if (Get-Command Test-PSScriptFileInfo -ErrorAction SilentlyContinue) { Test-PSScriptFileInfo -Path $targetPath -ErrorAction Stop } else { Test-ScriptFileInfo -Path $targetPath -ErrorAction Stop }
-            $rName = Get-SafeProp -Obj $r -Name 'Name' -Default (Split-Path $targetPath -Leaf)
-            $rVer  = Get-SafeProp -Obj $r -Name 'Version' -Default $txtPubVersion.Text
-            $rAuth = Get-SafeProp -Obj $r -Name 'Author' -Default $txtPubAuthor.Text
-            Write-PubLog "Script validation PASSED: $rName v$rVer by $rAuth" 'SUCCESS'
-        }
-        else {
-            $modName = Split-Path $targetPath -Leaf
-            $mPath = Join-Path $targetPath "$modName.psd1"
+            Write-PubLog "Script validation PASSED: $(Get-SafeProp $r 'Name' (Split-Path $targetPath -Leaf)) v$(Get-SafeProp $r 'Version' $txtPubVersion.Text) by $(Get-SafeProp $r 'Author' $txtPubAuthor.Text)" 'SUCCESS'
+        } else {
+            $modName = Split-Path $targetPath -Leaf; $mPath = Join-Path $targetPath "$modName.psd1"
             if (-not (Test-Path -LiteralPath $mPath -PathType Leaf)) { throw "Expected manifest '$modName.psd1' not found." }
             $r = Test-ModuleManifest -Path $mPath -ErrorAction Stop
             Write-PubLog "Module validation PASSED: $($r.Name) v$($r.Version) by $($r.Author)" 'SUCCESS'
         }
-        $lblPubUploadState.Text = 'Status: Validated'
-        [Windows.Forms.MessageBox]::Show('Metadata is valid and ready for PowerShell Gallery!', 'Validation Passed', 'OK', 'Information') | Out-Null
-    }
-    catch {
-        $lblPubUploadState.Text = 'Status: Validation Failed'
-        Write-PubLog "Validation FAILED: $($_.Exception.Message)" 'ERROR'
-        [Windows.Forms.MessageBox]::Show("Validation failed:`n$($_.Exception.Message)", 'Validation Error', 'OK', 'Error') | Out-Null
-    }
+        $lblPubUploadState.Text = 'Status: Validated'; [System.Windows.MessageBox]::Show($window, 'Metadata is valid and ready for PowerShell Gallery!', 'Validation Passed', 'OK', 'Information') | Out-Null
+    } catch { $lblPubUploadState.Text = 'Status: Validation Failed'; Write-PubLog "Validation FAILED: $($_.Exception.Message)" 'ERROR'; [System.Windows.MessageBox]::Show($window, "Validation failed:`n$($_.Exception.Message)", 'Validation Error', 'OK', 'Error') | Out-Null }
 })
 
-$pubUploadTimer = New-Object System.Windows.Forms.Timer
-$pubUploadTimer.Interval = 250
+$pubUploadTimer = New-Object System.Windows.Threading.DispatcherTimer
+$pubUploadTimer.Interval = [TimeSpan]::FromMilliseconds(250)
 $pubUploadTimer.Add_Tick({
-    $job = $script:PublishJob
-    if (-not $job) { $pubUploadTimer.Stop(); return }
-
-    $infoStream = $job.Instance.Streams.Information
-    while ($job.InfoIdx -lt $infoStream.Count) { Write-PubLog ($infoStream[$job.InfoIdx].ToString()) 'INFO'; $job.InfoIdx++ }
-    $warnStream = $job.Instance.Streams.Warning
-    while ($job.WarnIdx -lt $warnStream.Count) { Write-PubLog ($warnStream[$job.WarnIdx].Message) 'WARN'; $job.WarnIdx++ }
-
-    $elapsed = [int]((Get-Date) - $job.StartTime).TotalSeconds
-    $lblPubUploadState.Text = "Status: Uploading to $($job.Repo)... (${elapsed}s)"
-
+    $job = $script:PublishJob; if (-not $job) { $pubUploadTimer.Stop(); return }
+    $infoStream = $job.Instance.Streams.Information; while ($job.InfoIdx -lt $infoStream.Count) { Write-PubLog ($infoStream[$job.InfoIdx].ToString()) 'INFO'; $job.InfoIdx++ }
+    $warnStream = $job.Instance.Streams.Warning; while ($job.WarnIdx -lt $warnStream.Count) { Write-PubLog ($warnStream[$job.WarnIdx].Message) 'WARN'; $job.WarnIdx++ }
+    $elapsed = [int]((Get-Date) - $job.StartTime).TotalSeconds; $lblPubUploadState.Text = "Status: Uploading to $($job.Repo)... (${elapsed}s)"
     if ($job.AsyncResult.IsCompleted) {
         $pubUploadTimer.Stop()
         while ($job.InfoIdx -lt $infoStream.Count) { Write-PubLog ($infoStream[$job.InfoIdx].ToString()) 'INFO'; $job.InfoIdx++ }
         while ($job.WarnIdx -lt $warnStream.Count) { Write-PubLog ($warnStream[$job.WarnIdx].Message) 'WARN'; $job.WarnIdx++ }
-
         try {
-            if ($job.Cancelled) {
-                $lblPubUploadState.Text = 'Status: Cancelled'
-                Write-PubLog 'Upload cancelled by user.' 'WARN'
-            }
+            if ($job.Cancelled) { $lblPubUploadState.Text = 'Status: Cancelled'; Write-PubLog 'Upload cancelled by user.' 'WARN' }
             else {
                 [void]$job.Instance.EndInvoke($job.AsyncResult)
-                if ($job.Instance.HadErrors -or $job.Instance.Streams.Error.Count -gt 0) {
-                    throw $job.Instance.Streams.Error[0].Exception.Message
-                }
+                if ($job.Instance.HadErrors -or $job.Instance.Streams.Error.Count -gt 0) { throw $job.Instance.Streams.Error[0].Exception.Message }
                 if ([string]::IsNullOrWhiteSpace($script:Config.Username) -and -not [string]::IsNullOrWhiteSpace($job.PublishedAuthor)) {
-                    $script:Config.Username = $job.PublishedAuthor
-                    $txtSetUser.Text = $job.PublishedAuthor
-                    $txtPubUser.Text = $job.PublishedAuthor
-                    Update-HeaderStatusBadges
+                    $script:Config.Username = $job.PublishedAuthor; $txtSetUser.Text = $job.PublishedAuthor; $txtPubUser.Text = $job.PublishedAuthor; Update-HeaderStatusBadges
                 }
                 Save-PubStateToConfig
-                $lblPubLiveVer.Text = "Live Gallery Version: v$($job.PublishedVersion) (OK)"
-                $lblPubUploadState.Text = 'Status: Upload Complete!'
+                $lblPubLiveVer.Text = "Live Gallery Version: v$($job.PublishedVersion) (OK)"; $lblPubUploadState.Text = 'Status: Upload Complete!'
                 Write-PubLog "Successfully published $($job.TypeLabel) '$($job.PackageName)' v$($job.PublishedVersion) to $($job.Repo)! (${elapsed}s)" 'SUCCESS'
                 Write-PubLog "Gallery URL: https://www.powershellgallery.com/packages/$($job.PackageName)" 'INFO'
-                [Windows.Forms.MessageBox]::Show("Published $($job.TypeLabel) '$($job.PackageName)' (v$($job.PublishedVersion)) successfully to $($job.Repo)!", 'Upload Complete', 'OK', 'Information') | Out-Null
+                [System.Windows.MessageBox]::Show($window, "Published $($job.TypeLabel) '$($job.PackageName)' (v$($job.PublishedVersion)) successfully to $($job.Repo)!", 'Upload Complete', 'OK', 'Information') | Out-Null
             }
-        }
-        catch {
-            $lblPubUploadState.Text = 'Status: Publish Failed'
-            Write-PubLog "Publish FAILED: $($_.Exception.Message)" 'ERROR'
-            [Windows.Forms.MessageBox]::Show("Failed to publish $($job.TypeLabel):`n$($_.Exception.Message)", 'Publish Error', 'OK', 'Error') | Out-Null
-        }
-        finally {
-            $job.Instance.Dispose()
-            $script:PublishJob = $null
-            Set-PubUiBusyState -IsBusy $false
-        }
+        } catch { $lblPubUploadState.Text = 'Status: Publish Failed'; Write-PubLog "Publish FAILED: $($_.Exception.Message)" 'ERROR'; [System.Windows.MessageBox]::Show($window, "Failed to publish $($job.TypeLabel):`n$($_.Exception.Message)", 'Publish Error', 'OK', 'Error') | Out-Null }
+        finally { $job.Instance.Dispose(); $script:PublishJob = $null; Set-PubUiBusyState -IsBusy $false }
     }
 })
 
 $btnPubCancel.Add_Click({
     if ($script:PublishJob -and -not $script:PublishJob.Cancelled) {
-        $script:PublishJob.Cancelled = $true
-        $lblPubUploadState.Text = 'Status: Cancelling...'
-        Write-PubLog 'Stopping background upload task...' 'WARN'
+        $script:PublishJob.Cancelled = $true; $lblPubUploadState.Text = 'Status: Cancelling...'; Write-PubLog 'Stopping background upload task...' 'WARN'
         try { $script:PublishJob.Instance.BeginStop($null, $null) | Out-Null } catch { }
     }
 })
 
 $btnPubPublish.Add_Click({
-    $targetPath = $txtPubPath.Text.Trim()
-    $apiKey     = Get-ProtectedApiKey
-    $repo       = if ([string]::IsNullOrWhiteSpace($txtPubRepo.Text)) { 'PSGallery' } else { $txtPubRepo.Text.Trim() }
-    $isScript   = $rbPubScript.Checked
-
-    if ($isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Leaf)) { [Windows.Forms.MessageBox]::Show('Select a valid .ps1 script file.', 'Missing File', 'OK', 'Warning') | Out-Null; return }
-    if (-not $isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Container)) { [Windows.Forms.MessageBox]::Show('Select a valid module folder.', 'Missing Folder', 'OK', 'Warning') | Out-Null; return }
-    if ([string]::IsNullOrWhiteSpace($apiKey)) {
-        [Windows.Forms.MessageBox]::Show('No DPAPI-encrypted API key found. Please enter and save your PowerShell Gallery API key in Settings & Keys first.', 'Missing API Key', 'OK', 'Warning') | Out-Null
-        Switch-MainTab 'Settings'; return
-    }
-    if ([string]::IsNullOrWhiteSpace($txtPubAuthor.Text) -or [string]::IsNullOrWhiteSpace($txtPubDesc.Text) -or [string]::IsNullOrWhiteSpace($txtPubVersion.Text)) {
-        [Windows.Forms.MessageBox]::Show('Version, Author, and Description are required fields.', 'Missing Metadata', 'OK', 'Warning') | Out-Null; return
-    }
+    $targetPath = $txtPubPath.Text.Trim(); $apiKey = Get-ProtectedApiKey; $repo = if ([string]::IsNullOrWhiteSpace($txtPubRepo.Text)) { 'PSGallery' } else { $txtPubRepo.Text.Trim() }; $isScript = [bool]$rbPubScript.IsChecked
+    if ($isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Leaf)) { [System.Windows.MessageBox]::Show($window, 'Select a valid .ps1 script file.', 'Missing File', 'OK', 'Warning') | Out-Null; return }
+    if (-not $isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Container)) { [System.Windows.MessageBox]::Show($window, 'Select a valid module folder.', 'Missing Folder', 'OK', 'Warning') | Out-Null; return }
+    if ([string]::IsNullOrWhiteSpace($apiKey)) { [System.Windows.MessageBox]::Show($window, 'No DPAPI-encrypted API key found. Please enter and save your PowerShell Gallery API key in Settings & Keys first.', 'Missing API Key', 'OK', 'Warning') | Out-Null; Switch-MainTab 'Settings'; return }
+    if ([string]::IsNullOrWhiteSpace($txtPubAuthor.Text) -or [string]::IsNullOrWhiteSpace($txtPubDesc.Text) -or [string]::IsNullOrWhiteSpace($txtPubVersion.Text)) { [System.Windows.MessageBox]::Show($window, 'Version, Author, and Description are required fields.', 'Missing Metadata', 'OK', 'Warning') | Out-Null; return }
 
     Add-PubRecentPackage -Path $targetPath -Type $(if ($isScript) { 'Script' } else { 'Module' })
-    $pkgName    = if ($isScript) { [System.IO.Path]::GetFileNameWithoutExtension($targetPath) } else { Split-Path $targetPath -Leaf }
-    $typeLabel  = if ($isScript) { 'script' } else { 'module' }
-    $targetVer  = $txtPubVersion.Text.Trim()
-    $targetAuth = $txtPubAuthor.Text.Trim()
+    $pkgName = if ($isScript) { [System.IO.Path]::GetFileNameWithoutExtension($targetPath) } else { Split-Path $targetPath -Leaf }
+    $typeLabel = if ($isScript) { 'script' } else { 'module' }; $targetVer = $txtPubVersion.Text.Trim(); $targetAuth = $txtPubAuthor.Text.Trim()
+    if ([System.Windows.MessageBox]::Show($window, "Publish $typeLabel '$pkgName' (v$targetVer) to '$repo'?", 'Confirm Publish', 'YesNo', 'Question') -ne 'Yes') { return }
 
-    if ([Windows.Forms.MessageBox]::Show("Publish $typeLabel '$pkgName' (v$targetVer) to '$repo'?", 'Confirm Publish', 'YesNo', 'Question') -ne 'Yes') { return }
-
-    Set-PubUiBusyState -IsBusy $true -AllowCancel $true
-    $lblPubUploadState.Text = 'Status: Validating...'
-
+    Set-PubUiBusyState -IsBusy $true -AllowCancel $true; $lblPubUploadState.Text = 'Status: Validating...'
     try {
         Enable-DotNetStrongCrypto | Out-Null
-        if ($chkPubAutoMeta.Checked) {
-            if ($isScript) { Sync-PubScriptMetadata -FilePath $targetPath } else { Sync-PubModuleMetadata -FolderPath $targetPath }
-        }
+        if ([bool]$chkPubAutoMeta.IsChecked) { if ($isScript) { Sync-PubScriptMetadata -FilePath $targetPath } else { Sync-PubModuleMetadata -FolderPath $targetPath } }
         Write-PubLog "Validating $typeLabel '$pkgName' before upload..."
-        if ($isScript) {
-            if (Get-Command Test-PSScriptFileInfo -ErrorAction SilentlyContinue) { Test-PSScriptFileInfo -Path $targetPath -ErrorAction Stop | Out-Null }
-            else { Test-ScriptFileInfo -Path $targetPath -ErrorAction Stop | Out-Null }
-        }
-        else {
-            Test-ModuleManifest -Path (Join-Path $targetPath "$pkgName.psd1") -ErrorAction Stop | Out-Null
-        }
+        if ($isScript) { if (Get-Command Test-PSScriptFileInfo -ErrorAction SilentlyContinue) { Test-PSScriptFileInfo -Path $targetPath -ErrorAction Stop | Out-Null } else { Test-ScriptFileInfo -Path $targetPath -ErrorAction Stop | Out-Null } }
+        else { Test-ModuleManifest -Path (Join-Path $targetPath "$pkgName.psd1") -ErrorAction Stop | Out-Null }
 
         Write-PubLog "Starting background upload of $typeLabel '$pkgName' to $repo..."
         $psInst = [PowerShell]::Create()
@@ -5679,168 +4224,96 @@ $btnPubPublish.Add_Click({
             param($PathArg, $KeyArg, $RepoArg, $IsScriptArg)
             $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $ConfirmPreference = 'None'
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-            if (Get-Command Publish-PSResource -ErrorAction SilentlyContinue) {
-                Write-Information 'Publishing via PSResourceGet (Publish-PSResource)...' -InformationAction Continue
-                Publish-PSResource -Path $PathArg -ApiKey $KeyArg -Repository $RepoArg -Confirm:$false -ErrorAction Stop
-            }
-            elseif ($IsScriptArg) {
-                Write-Information 'Publishing script via PowerShellGet (Publish-Script)...' -InformationAction Continue
-                Publish-Script -Path $PathArg -NuGetApiKey $KeyArg -Repository $RepoArg -Force -Confirm:$false -ErrorAction Stop
-            }
-            else {
-                Write-Information 'Publishing module via PowerShellGet (Publish-Module)...' -InformationAction Continue
-                Publish-Module -Path $PathArg -NuGetApiKey $KeyArg -Repository $RepoArg -Force -Confirm:$false -ErrorAction Stop
-            }
+            if (Get-Command Publish-PSResource -ErrorAction SilentlyContinue) { Write-Information 'Publishing via PSResourceGet (Publish-PSResource)...' -InformationAction Continue; Publish-PSResource -Path $PathArg -ApiKey $KeyArg -Repository $RepoArg -Confirm:$false -ErrorAction Stop }
+            elseif ($IsScriptArg) { Write-Information 'Publishing script via PowerShellGet (Publish-Script)...' -InformationAction Continue; Publish-Script -Path $PathArg -NuGetApiKey $KeyArg -Repository $RepoArg -Force -Confirm:$false -ErrorAction Stop }
+            else { Write-Information 'Publishing module via PowerShellGet (Publish-Module)...' -InformationAction Continue; Publish-Module -Path $PathArg -NuGetApiKey $KeyArg -Repository $RepoArg -Force -Confirm:$false -ErrorAction Stop }
         })
         [void]$psInst.AddArgument($targetPath); [void]$psInst.AddArgument($apiKey); [void]$psInst.AddArgument($repo); [void]$psInst.AddArgument($isScript)
-
-        $script:PublishJob = @{
-            Instance = $psInst; AsyncResult = $psInst.BeginInvoke(); StartTime = Get-Date
-            PackageName = $pkgName; TypeLabel = $typeLabel; Repo = $repo
-            PublishedAuthor = $targetAuth; PublishedVersion = $targetVer
-            InfoIdx = 0; WarnIdx = 0; Cancelled = $false
-        }
+        $script:PublishJob = @{ Instance = $psInst; AsyncResult = $psInst.BeginInvoke(); StartTime = Get-Date; PackageName = $pkgName; TypeLabel = $typeLabel; Repo = $repo; PublishedAuthor = $targetAuth; PublishedVersion = $targetVer; InfoIdx = 0; WarnIdx = 0; Cancelled = $false }
         $pubUploadTimer.Start()
     }
-    catch {
-        $lblPubUploadState.Text = 'Status: Failed'
-        Write-PubLog "Publish FAILED: $($_.Exception.Message)" 'ERROR'
-        [Windows.Forms.MessageBox]::Show("Failed to publish ${typeLabel}:`n$($_.Exception.Message)", 'Publish Error', 'OK', 'Error') | Out-Null
-        Set-PubUiBusyState -IsBusy $false
+    catch { $lblPubUploadState.Text = 'Status: Failed'; Write-PubLog "Publish FAILED: $($_.Exception.Message)" 'ERROR'; [System.Windows.MessageBox]::Show($window, "Failed to publish ${typeLabel}:`n$($_.Exception.Message)", 'Publish Error', 'OK', 'Error') | Out-Null; Set-PubUiBusyState -IsBusy $false }
+})
+
+# Settings Events
+$btnToggleApi.Add_Click({
+    if ($txtSetApiKeyPlain.Visibility -eq [System.Windows.Visibility]::Collapsed) {
+        $txtSetApiKeyPlain.Text = $pwdSetApiKey.Password; $pwdSetApiKey.Visibility = [System.Windows.Visibility]::Collapsed; $txtSetApiKeyPlain.Visibility = [System.Windows.Visibility]::Visible; $btnToggleApi.Content = 'Hide'
+    } else {
+        $pwdSetApiKey.Password = $txtSetApiKeyPlain.Text; $txtSetApiKeyPlain.Visibility = [System.Windows.Visibility]::Collapsed; $pwdSetApiKey.Visibility = [System.Windows.Visibility]::Visible; $btnToggleApi.Content = 'Show'
     }
 })
-
-# ==============================================================================
-# 15. SETTINGS EVENTS & INITIALIZATION
-# ==============================================================================
-$btnToggleApi.Add_Click({
-    $txtSetApiKey.UseSystemPasswordChar = (-not $txtSetApiKey.UseSystemPasswordChar)
-    $btnToggleApi.Text = if ($txtSetApiKey.UseSystemPasswordChar) { 'Show' } else { 'Hide' }
-})
-
 $btnClearApi.Add_Click({
-    $txtSetApiKey.Text = ''
-    Save-ProtectedApiKey -PlainApiKey ''
-    Update-HeaderStatusBadges
-    $lblStatus.Text = 'DPAPI-encrypted API key deleted from disk.'
+    $pwdSetApiKey.Password = ''; $txtSetApiKeyPlain.Text = ''; Save-ProtectedApiKey -PlainApiKey ''; Update-HeaderStatusBadges
+    Set-Status -Message 'DPAPI-encrypted API key deleted from disk.' -Level 'Info'
 })
-
 $btnBrowseSave.Add_Click({
-    $fbd = New-Object Windows.Forms.FolderBrowserDialog
-    if (Test-Path -LiteralPath $txtSetSavePath.Text) { $fbd.SelectedPath = $txtSetSavePath.Text }
-    if ($fbd.ShowDialog() -eq 'OK') { $txtSetSavePath.Text = $fbd.SelectedPath }
+    $chosen = Select-FolderPathDialog -Title 'Select Default Download / Save Folder' -InitialPath $txtSetSavePath.Text -Owner $window
+    if (-not [string]::IsNullOrWhiteSpace($chosen)) { $txtSetSavePath.Text = $chosen }
 })
-
 $btnSaveSettings.Add_Click({
-    $script:Config.Username            = $txtSetUser.Text.Trim()
-    $script:Config.DefaultSavePath     = $txtSetSavePath.Text.Trim()
-    $script:Config.PreferredScope      = [string]$cmbSetScope.SelectedItem
-    $script:Config.PubDefaultCompany   = $txtSetDefaultCompany.Text.Trim()
-    $script:Config.PubDefaultCopyright = $txtSetDefaultCopyright.Text.Trim()
-    $script:Config.AutoElevate         = [bool]$chkAutoElevate.Checked
-
-    Save-AppConfig
-    Save-ProtectedApiKey -PlainApiKey $txtSetApiKey.Text
-
-    $txtPubUser.Text   = $script:Config.Username
-    $txtPubAuthor.Text = $script:Config.Username
+    $script:Config.Username = $txtSetUser.Text.Trim(); $script:Config.DefaultSavePath = $txtSetSavePath.Text.Trim(); $script:Config.PreferredScope = [string]$cmbSetScope.SelectedItem
+    $script:Config.PubDefaultCompany = $txtSetDefaultCompany.Text.Trim(); $script:Config.PubDefaultCopyright = $txtSetDefaultCopyright.Text.Trim(); $script:Config.AutoElevate = [bool]$chkAutoElevate.IsChecked
+    Save-AppConfig; Save-ProtectedApiKey -PlainApiKey (Get-SettingsApiKeyValue)
+    $txtPubUser.Text = $script:Config.Username; $txtPubAuthor.Text = $script:Config.Username
     if ([string]::IsNullOrWhiteSpace($txtPubCompany.Text))   { $txtPubCompany.Text   = $script:Config.PubDefaultCompany }
     if ([string]::IsNullOrWhiteSpace($txtPubCopyright.Text)) { $txtPubCopyright.Text = $script:Config.PubDefaultCopyright }
-
-    Update-HeaderStatusBadges
-    $lblStatus.Text = 'Configuration saved to config.json and API key encrypted via Windows DPAPI.'
-    [Windows.Forms.MessageBox]::Show('Settings saved and API key encrypted with Windows DPAPI.', 'Saved', 'OK', 'Information') | Out-Null
+    Update-HeaderStatusBadges; Set-Status -Message 'Configuration saved to config.json and API key encrypted via Windows DPAPI.' -Level 'Success'
+    [System.Windows.MessageBox]::Show($window, 'Settings saved and API key encrypted with Windows DPAPI.', 'Saved', 'OK', 'Information') | Out-Null
 })
 
-$form.Add_FormClosed({
+$window.Add_Closed({
+    [Microsoft.Win32.SystemEvents]::remove_UserPreferenceChanged($prefChangedHandler)
     Save-PubStateToConfig
     $pubUploadTimer.Stop()
-    $pubUploadTimer.Dispose()
     if ($script:PublishJob) { try { $script:PublishJob.Instance.Dispose() } catch { } }
 })
 
-$txtPubRepo.Text        = $script:Config.PubRepository
-$txtPubAuthor.Text      = $script:Config.Username
-$txtPubCompany.Text     = $script:Config.PubDefaultCompany
-$txtPubCopyright.Text   = $script:Config.PubDefaultCopyright
-$txtPubTags.Text        = $script:Config.PubDefaultTags
-$txtPubProjUri.Text     = $script:Config.PubDefaultProjUri
-$txtPubLicUri.Text      = $script:Config.PubDefaultLicUri
-$chkPubAutoMeta.Checked = [bool]$script:Config.PubAutoInjectMeta
-
-if ($script:Config.PubPackageType -eq 'Module') {
-    $rbPubModule.Checked = $true
-    $lblPubPath.Text = 'Module Folder:'
-    $txtPubPath.Text = $script:Config.PubLastModulePath
-}
-else {
-    $rbPubScript.Checked = $true
-    $lblPubPath.Text = 'Script (.ps1):'
-    $txtPubPath.Text = $script:Config.PubLastScriptPath
-}
+# ==============================================================================
+# 12. FINAL STATE HYDRATION & LAUNCH
+# ==============================================================================
+$txtPubRepo.Text = $script:Config.PubRepository; $txtPubAuthor.Text = $script:Config.Username; $txtPubCompany.Text = $script:Config.PubDefaultCompany
+$txtPubCopyright.Text = $script:Config.PubDefaultCopyright; $txtPubTags.Text = $script:Config.PubDefaultTags; $txtPubProjUri.Text = $script:Config.PubDefaultProjUri
+$txtPubLicUri.Text = $script:Config.PubDefaultLicUri; $chkPubAutoMeta.IsChecked = [bool]$script:Config.PubAutoInjectMeta
+if ($script:Config.PubPackageType -eq 'Module') { $rbPubModule.IsChecked = $true; $lblPubPath.Text = 'Module Folder:'; $txtPubPath.Text = $script:Config.PubLastModulePath }
+else { $rbPubScript.IsChecked = $true; $lblPubPath.Text = 'Script (.ps1):'; $txtPubPath.Text = $script:Config.PubLastScriptPath }
 
 Refresh-PubRecentDropdown -SelectPath $txtPubPath.Text
 $script:IsInitializing = $false
-if ($script:ConfigNeedsUpgrade) {
-    Save-AppConfig
-}
+if ($script:ConfigNeedsUpgrade) { Save-AppConfig }
 
 Switch-MainTab 'Discover'
 Switch-MySubTab 'Published'
 Apply-Theme
 Enable-DotNetStrongCrypto | Out-Null
 
-$form.ResumeLayout($false)
-$form.PerformLayout()
-
-$form.Add_Load({
-    $wa   = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
-    $maxW = [Math]::Max(640, $wa.Width - 20)
-    $maxH = [Math]::Max(480, $wa.Height - 20)
-
-    $form.MinimumSize = New-Object Drawing.Size(
-        [Math]::Min($form.MinimumSize.Width, $maxW),
-        [Math]::Min($form.MinimumSize.Height, $maxH)
-    )
-    $form.Size = New-Object Drawing.Size(
-        [Math]::Min($form.Width, $maxW),
-        [Math]::Min($form.Height, $maxH)
-    )
-
-    if ($splitDiscover.ClientSize.Width -gt 700) {
-        $targetSplit = [int]($splitDiscover.ClientSize.Width * 0.61)
-        $splitDiscover.SplitterDistance = [Math]::Max(340, [Math]::Min($targetSplit, $splitDiscover.ClientSize.Width - 320))
-    }
+$window.Add_SourceInitialized({
+    Apply-Theme
+    try { [PSGalSuite.NativeMethods]::HideConsoleWindow() } catch { }
+    $wa = [System.Windows.SystemParameters]::WorkArea
+    $maxW = [Math]::Max(720, $wa.Width - 20); $maxH = [Math]::Max(520, $wa.Height - 20)
+    $window.MinWidth  = [Math]::Min($window.MinWidth, $maxW); $window.MinHeight = [Math]::Min($window.MinHeight, $maxH)
+    if ($window.Width -gt $maxW)  { $window.Width  = $maxW }
+    if ($window.Height -gt $maxH) { $window.Height = $maxH }
 })
 
-$form.Add_Shown({
-    $form.WindowState = 'Normal'
-    if ($script:HasWin32) {
-        try {
-            [void][PSGalWin32]::ShowWindow($form.Handle, 5)
-            [PSGalWin32]::SetDarkTitleBar($form.Handle, (Get-ThemePalette).IsDark)
-        }
-        catch { }
-    }
-    $form.TopMost = $true
-    $form.Activate()
-    $form.TopMost = $false
-
+$window.Add_ContentRendered({
+    $window.Activate() | Out-Null
     if (-not [string]::IsNullOrWhiteSpace($txtPubPath.Text)) {
-        Import-PubTargetMetadata -TargetPath $txtPubPath.Text.Trim() -IsScript $rbPubScript.Checked -QuietMissing
+        Import-PubTargetMetadata -TargetPath $txtPubPath.Text.Trim() -IsScript ([bool]$rbPubScript.IsChecked) -QuietMissing
     }
     Write-PubLog "Publisher ready (PS $($PSVersionTable.PSVersion))."
     if ([string]::IsNullOrWhiteSpace($script:Config.Username)) {
-        $lblStatus.Text = 'Tip: Configure your PowerShell Gallery username and DPAPI API key in Settings & Keys.'
+        Set-Status -Message 'Tip: Configure your PowerShell Gallery username and DPAPI API key in Settings & Keys.' -Level 'Info'
     }
     Invoke-GallerySearch -PageIndex 0
 })
 
-[void]$form.ShowDialog()
+[void]$window.ShowDialog()
 
 }
 catch {
     $errDetails = "PSGallery Manager failed to start:`n`n$($_.Exception.Message)`n`nLocation: $($_.InvocationInfo.PositionMessage)"
-    [System.Windows.Forms.MessageBox]::Show($errDetails, 'PSGallery Manager Startup Error', 'OK', 'Error') | Out-Null
+    [System.Windows.MessageBox]::Show($errDetails, 'PSGallery Manager Startup Error', 'OK', 'Error') | Out-Null
 }
 

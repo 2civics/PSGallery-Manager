@@ -56,7 +56,7 @@ PSGallery-Manager.ps1
 ```
 
 ### Option 2: Download from GitHub Releases
-1. Download `PSGallery-Manager.ps1` (or `PSGallery-Manager-v2.4.2.zip`) from the **[Releases page](https://github.com/2civics/PSGallery-Manager/releases)**.
+1. Download `PSGallery-Manager.ps1` (or `PSGallery-Manager-v3.0.2.zip`) from the **[Releases page](https://github.com/2civics/PSGallery-Manager/releases)**.
 2. Run the script in PowerShell:
 
 ```powershell

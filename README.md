@@ -4,6 +4,7 @@
 [![PowerShell Gallery Downloads](https://img.shields.io/powershellgallery/dt/PSGallery-Manager?logo=powershell&label=Downloads)](https://www.powershellgallery.com/packages/PSGallery-Manager)
 [![GitHub Release](https://img.shields.io/github/v/release/2civics/PSGallery-Manager?logo=github&label=GitHub)](https://github.com/2civics/PSGallery-Manager/releases)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20PowerShell%205.1%2B%20%2F%207%2B-0078D4?logo=windows)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 A standalone Windows desktop GUI for browsing, installing, updating, translating, and publishing PowerShell Gallery scripts and modules—without memorizing cmdlets or manually editing metadata headers.
 

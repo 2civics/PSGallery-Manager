@@ -160,4 +160,4 @@ To launch without prompting for Administrator elevation via UAC:
 
 ## License
 
-Copyright (c) Danny Wareham (`waresoft` / `2civics`). All rights reserved.
+Licensed under the [MIT License](LICENSE) — Copyright (c) 2026 Danny Wareham (`waresoft` / `2civics`).

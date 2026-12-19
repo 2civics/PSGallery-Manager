@@ -70,6 +70,14 @@ To launch without prompting for Administrator elevation via UAC:
 .\PSGallery-Manager.ps1 -NoElevate
 ```
 
+## Installation (Windows Installer & Executable)
+
+Download the latest Windows installer (`*-Setup-*.exe`) from the **[Latest Release](https://github.com/2civics/PSGallery-Manager/releases/latest)** page.
+
+- **Native `.exe` launcher:** Installs a standard Windows executable with Start Menu (and optional Desktop) shortcuts—no manual script execution required.
+- **Automatic PowerShell 7.x setup:** Requires **PowerShell 7.x**. If it isn't installed on your PC, the installer will prompt to download and install it for you automatically (via `winget` or the official PowerShell GitHub release).
+- **Open-source transparency:** The installer also places the original `.ps1` source script (along with `LICENSE` and `README.md`) inside the installation directory (`%LOCALAPPDATA%\Programs\<AppName>`), so you can inspect, audit, or run the script directly anytime.
+
 ---
 
 ## Tips & Keyboard / Mouse Shortcuts

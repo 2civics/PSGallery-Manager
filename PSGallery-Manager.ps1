@@ -1,6 +1,6 @@
-<#PSScriptInfo
+﻿<#PSScriptInfo
 
-.VERSION 3.0.2
+.VERSION 3.1.1
 
 .GUID 8f4e2b91-6c3a-4d7e-9b12-5a8f0c3d7e91
 
@@ -8,15 +8,24 @@
 
 .COMPANYNAME waresoft
 
-.COPYRIGHT (c) 2026 waresoft. All rights reserved.
+.COPYRIGHT Licensed under the MIT License -- Copyright (c) 2026 Danny Wareham (waresoft / 2civics)
 
 .TAGS PowerShellGallery PSGallery PowerShellGet PackageManagement GUI WPF FluentDesign Windows Desktop Utility Automation DevOps Security Publish Publisher Scripts Modules ShortcutCreator DPAPI DarkMode
 
 .LICENSEURI https://opensource.org/licenses/MIT
 
-.PROJECTURI https://www.powershellgallery.com/packages/PSGallery-Manager/
+.PROJECTURI https://github.com/2civics/PSGallery-Manager
 
 .RELEASENOTES
+What's New in v3.1.1:
+- Added -ShowConsole CLI switch (aliases: -Console, -ShowTerminal, -VisibleConsole) to keep or open a visible terminal window with live status and log output across .ps1, ps2exe, and PwshHost-Studio builds (including elevated relaunches).
+- Fixed Windows Terminal (and all open tabs) disappearing when launching elevated or with -NoElevate; host terminals (Windows Terminal, VS Code, ConEmu) are no longer hidden, and standalone classic consoles are restored automatically on exit.
+- Fixed right-click "Run with PowerShell" and non-interactive -Command/-File launches leaving a terminal window open by cleanly detaching into a hidden host (unless -ShowConsole is passed) without affecting interactive terminal sessions.
+- Added clickable Project Site link and Project Site button in Discover Gallery to open a selected package's ProjectUrl in your browser.
+- Added an optional Desktop Shortcut prompt when installing scripts; choosing Yes installs the script and opens the Desktop Shortcut Creator pre-populated with the installed .ps1 path.
+- Alphabetized the Discover Gallery Categories dropdown while keeping "All Categories" at the top.
+- Fixed Module publishing for projects with nested folders or mismatched folder/manifest names by discovering nested .psd1 manifests, prompting when multiple exist, and auto-staging on publish when needed.
+
 What's New in v3.0.2:
 - Fixed "Check Gallery Updates" displaying "System.Object[]" across columns due to nested array argument wrapping.
 - Fixed "Check Gallery Updates" falsely reporting 1.0.0 scripts and modules as "Not on Gallery" by parsing raw XML across FindPackagesById, items/psscript, Packages, and Search endpoints with proper [version] comparison (including "Newer Local" detection).
@@ -46,21 +55,52 @@ What's New in v3.0.2:
 
 
 
-
-
 .PARAMETER NoElevate
-    Prevents the application from requesting Administrator elevation via UAC on startup.
+    Prevents the application from requesting Administrator elevation via UAC on startup, overriding the saved AutoElevate configuration for the current session.
+
+.PARAMETER ShowConsole
+    Keeps the PowerShell terminal window visible on startup, preserves console visibility across STA and UAC elevation relaunches, and mirrors live status and publisher log output to the console.
+    Aliases: -Console, -ShowTerminal, -VisibleConsole.
+
+.EXAMPLE
+    .\PSGallery-Manager.ps1
+
+    Launches PSGallery Manager using your saved theme, scope, and elevation preferences.
+
+.EXAMPLE
+    .\PSGallery-Manager.ps1 -ShowConsole
+
+    Launches PSGallery Manager while keeping the PowerShell console window visible to display startup diagnostics, status updates, and publisher logs.
+
+.EXAMPLE
+    .\PSGallery-Manager.ps1 -NoElevate
+
+    Launches PSGallery Manager in Standard User mode without prompting for Administrator (UAC) elevation on startup.
+
+.EXAMPLE
+    .\PSGallery-Manager.ps1 -ShowConsole -NoElevate
+
+    Launches PSGallery Manager in Standard User mode with the console window visible.
 #>
 
 [CmdletBinding()]
 param(
-    [switch]$NoElevate
+    [switch]$NoElevate,
+
+    [Alias('Console', 'ShowTerminal', 'VisibleConsole')]
+    [switch]$ShowConsole
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$script:AppVersion = '3.0.2'
+$script:AppVersion = '3.1.1'
+
+$script:CmdLineArgs = @()
+try { $script:CmdLineArgs = @([Environment]::GetCommandLineArgs()) } catch { $script:CmdLineArgs = @() }
+
+$script:NoElevateFlag = [bool]$NoElevate -or (@($script:CmdLineArgs | Where-Object { $_ -match '^[-/](?i:NoElevate)$' }).Count -gt 0)
+$script:ShowConsole   = [bool]$ShowConsole -or (@($script:CmdLineArgs | Where-Object { $_ -match '^[-/](?i:ShowConsole|Console|ShowTerminal|VisibleConsole)$' }).Count -gt 0)
 
 # ==============================================================================
 # 1. SAFE PROPERTY ACCESSOR, CONFIG & STARTUP ELEVATION / STA ENFORCEMENT
@@ -203,6 +243,26 @@ function Get-PowerShellHostPath {
     return $exeName
 }
 
+function Get-SelfExePath {
+    # 1. PwshHost-Studio embedded EXE (pwsh.exe runs script from memory, so check host env var first)
+    if (([Environment]::GetEnvironmentVariable('PWSHHOST_IS_COMPILED') -eq '1') -and [string]::IsNullOrWhiteSpace($PSCommandPath)) {
+        $hostExePath = [Environment]::GetEnvironmentVariable('PWSHHOST_EXE_PATH')
+        if (-not [string]::IsNullOrWhiteSpace($hostExePath) -and (Test-Path -LiteralPath $hostExePath -PathType Leaf)) {
+            return $hostExePath
+        }
+    }
+
+    # 2. Fallback for standalone SDK / ps2exe EXEs
+    try {
+        $p = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+        if (-not [string]::IsNullOrWhiteSpace($p) -and (Test-Path -LiteralPath $p -PathType Leaf)) {
+            return $p
+        }
+    }
+    catch { }
+    return $null
+}
+
 function New-PowerShellRelaunchArgs {
     param([Parameter(Mandatory)][string]$ScriptFile)
 
@@ -213,40 +273,100 @@ function New-PowerShellRelaunchArgs {
     if ($PSVersionTable.PSEdition -ne 'Core') {
         $argsList.Add('-STA')
     }
-    $argsList.Add('-WindowStyle')
-    $argsList.Add('Hidden')
+    if ($script:ShowConsole) {
+        $argsList.Add('-WindowStyle')
+        $argsList.Add('Normal')
+    }
+    else {
+        $argsList.Add('-WindowStyle')
+        $argsList.Add('Hidden')
+    }
     $argsList.Add('-File')
     $argsList.Add("`"$ScriptFile`"")
     $argsList.Add('-NoElevate')
+    if ($script:ShowConsole) {
+        $argsList.Add('-ShowConsole')
+    }
     return $argsList.ToArray()
 }
 
 $script:IsAdmin = Test-IsAdministrator
 $script:IsSTA   = ([Threading.Thread]::CurrentThread.GetApartmentState() -eq 'STA')
+$script:SelfExe = Get-SelfExePath
+$script:IsCompiledExe = (-not [string]::IsNullOrWhiteSpace($script:SelfExe)) -and ($script:SelfExe -notmatch '\\(pwsh|powershell)\.exe$')
 
-if ((-not $script:IsAdmin) -and (-not $NoElevate) -and $script:Config.AutoElevate) {
-    $hostExe    = Get-PowerShellHostPath
-    $scriptFile = $PSCommandPath
-    if ($scriptFile -and (Test-Path -LiteralPath $scriptFile)) {
-        $argList = New-PowerShellRelaunchArgs -ScriptFile $scriptFile
+if ((-not $script:IsAdmin) -and (-not $script:NoElevateFlag) -and $script:Config.AutoElevate) {
+    if ($script:IsCompiledExe) {
+        # Compiled EXE: relaunch the EXE itself with -Verb RunAs
         try {
-            Start-Process -FilePath $hostExe -ArgumentList $argList -Verb RunAs -WindowStyle Hidden -ErrorAction Stop
+            $exeArgs = if ($script:ShowConsole) { @('-NoElevate', '-ShowConsole') } else { '-NoElevate' }
+            Start-Process -FilePath $script:SelfExe -ArgumentList $exeArgs -Verb RunAs -ErrorAction Stop
             exit 0
         }
         catch { }
     }
+    else {
+        # Normal .ps1: relaunch via pwsh.exe / powershell.exe
+        $hostExe    = Get-PowerShellHostPath
+        $scriptFile = $PSCommandPath
+        if ($scriptFile -and (Test-Path -LiteralPath $scriptFile)) {
+            $argList = New-PowerShellRelaunchArgs -ScriptFile $scriptFile
+            try {
+                $startParams = @{
+                    FilePath     = $hostExe
+                    ArgumentList = $argList
+                    Verb         = 'RunAs'
+                    ErrorAction  = 'Stop'
+                }
+                if (-not $script:ShowConsole) {
+                    $startParams['WindowStyle'] = 'Hidden'
+                }
+                Start-Process @startParams
+                exit 0
+            }
+            catch { }
+        }
+    }
 }
-
-if (-not $script:IsSTA) {
+if ((-not $script:IsSTA) -and (-not $script:IsCompiledExe)) {
+    # Only relaunch for STA when running as a .ps1; compiled EXEs must set STA in the packager
     $hostExe    = Get-PowerShellHostPath
     $scriptFile = $PSCommandPath
     if ($scriptFile -and (Test-Path -LiteralPath $scriptFile)) {
         $argList = New-PowerShellRelaunchArgs -ScriptFile $scriptFile
-        Start-Process -FilePath $hostExe -ArgumentList $argList -WindowStyle Hidden
+        $startParams = @{
+            FilePath     = $hostExe
+            ArgumentList = $argList
+        }
+        if (-not $script:ShowConsole) {
+            $startParams['WindowStyle'] = 'Hidden'
+        }
+        Start-Process @startParams
         exit 0
     }
 }
 
+if ((-not $script:IsCompiledExe) -and (-not $script:ShowConsole) -and ([Environment]::GetEnvironmentVariable('PSGAL_DETACHED') -ne '1')) {
+    $hasCmdOrFile = @($script:CmdLineArgs | Where-Object { $_ -match '^[-/](?i:Command|c|File|f)$' }).Count -gt 0
+    $hasNoExit    = @($script:CmdLineArgs | Where-Object { $_ -match '^[-/](?i:NoExit|noe)$' }).Count -gt 0
+    $alreadyHid   = $false
+    for ($i = 0; $i -lt ($script:CmdLineArgs.Count - 1); $i++) {
+        if (($script:CmdLineArgs[$i] -match '^[-/](?i:WindowStyle|w)$') -and ($script:CmdLineArgs[$i + 1] -match '^(?i:Hidden|1)$')) {
+            $alreadyHid = $true
+            break
+        }
+    }
+    if ($hasCmdOrFile -and (-not $hasNoExit) -and (-not $alreadyHid)) {
+        $hostExe    = Get-PowerShellHostPath
+        $scriptFile = $PSCommandPath
+        if ($scriptFile -and (Test-Path -LiteralPath $scriptFile)) {
+            $env:PSGAL_DETACHED = '1'
+            $argList = New-PowerShellRelaunchArgs -ScriptFile $scriptFile
+            Start-Process -FilePath $hostExe -ArgumentList $argList -WindowStyle Hidden
+            exit 0
+        }
+    }
+}
 $script:IsAdmin = Test-IsAdministrator
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
@@ -284,6 +404,7 @@ using System;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -306,6 +427,15 @@ namespace PSGalSuite {
         [DllImport("user32.dll")]
         public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
 
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool AllocConsole();
+
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         public static extern uint ExtractIconExW(
             string lpszFile,
@@ -315,15 +445,71 @@ namespace PSGalSuite {
             uint nIcons
         );
 
+        private static IntPtr _hiddenConsoleHwnd = IntPtr.Zero;
+
+        private static bool IsSharedOrHostTerminal(IntPtr hwnd, IntPtr root) {
+            try {
+                if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WT_SESSION"))) return true;
+                if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VSCODE_PID"))) return true;
+                if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ConEmuPID"))) return true;
+                string termProg = Environment.GetEnvironmentVariable("TERM_PROGRAM");
+                if (!string.IsNullOrEmpty(termProg) && termProg.Equals("vscode", StringComparison.OrdinalIgnoreCase)) return true;
+
+                StringBuilder cls = new StringBuilder(256);
+                if (root != IntPtr.Zero && GetClassNameW(root, cls, cls.Capacity) > 0) {
+                    string rc = cls.ToString();
+                    if (rc.Equals("CASCADIA_HOSTING_WINDOW_CLASS", StringComparison.OrdinalIgnoreCase) ||
+                        rc.Equals("PseudoConsoleWindow", StringComparison.OrdinalIgnoreCase)) return true;
+                }
+                cls.Clear();
+                if (hwnd != IntPtr.Zero && GetClassNameW(hwnd, cls, cls.Capacity) > 0) {
+                    string hc = cls.ToString();
+                    if (hc.Equals("CASCADIA_HOSTING_WINDOW_CLASS", StringComparison.OrdinalIgnoreCase) ||
+                        hc.Equals("PseudoConsoleWindow", StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
         public static void HideConsoleWindow() {
             IntPtr hwnd = GetConsoleWindow();
-            if (hwnd != IntPtr.Zero) {
+            if (hwnd == IntPtr.Zero) return;
+            IntPtr root = GetAncestor(hwnd, 3);
+            if (IsSharedOrHostTerminal(hwnd, root)) return;
+
+            IntPtr target = (root != IntPtr.Zero && root != hwnd) ? root : hwnd;
+            if (IsWindowVisible(target)) {
+                _hiddenConsoleHwnd = target;
                 ShowWindow(hwnd, 0);
-                IntPtr root = GetAncestor(hwnd, 3);
                 if (root != IntPtr.Zero && root != hwnd) {
                     ShowWindow(root, 0);
                 }
             }
+        }
+
+        public static void RestoreHiddenConsoleWindow() {
+            if (_hiddenConsoleHwnd != IntPtr.Zero) {
+                ShowWindow(_hiddenConsoleHwnd, 5);
+                _hiddenConsoleHwnd = IntPtr.Zero;
+            }
+        }
+
+        public static bool ShowConsoleWindow() {
+            bool allocated = false;
+            IntPtr hwnd = GetConsoleWindow();
+            if (hwnd == IntPtr.Zero) {
+                allocated = AllocConsole();
+                hwnd = GetConsoleWindow();
+            }
+            if (hwnd != IntPtr.Zero) {
+                IntPtr root = GetAncestor(hwnd, 3);
+                if (root != IntPtr.Zero && root != hwnd) {
+                    ShowWindow(root, 5);
+                }
+                ShowWindow(hwnd, 5);
+            }
+            return allocated;
         }
 
         public static void ApplyWindowChromeAttributes(IntPtr hwnd, bool darkMode) {
@@ -489,7 +675,22 @@ namespace PSGalSuite {
 "@
 }
 
-try { [PSGalSuite.NativeMethods]::HideConsoleWindow() } catch { }
+if ($script:ShowConsole) {
+    try {
+        if ([PSGalSuite.NativeMethods]::ShowConsoleWindow()) {
+            $stdOut = New-Object System.IO.StreamWriter([System.Console]::OpenStandardOutput())
+            $stdOut.AutoFlush = $true
+            [System.Console]::SetOut($stdOut)
+            $stdErr = New-Object System.IO.StreamWriter([System.Console]::OpenStandardError())
+            $stdErr.AutoFlush = $true
+            [System.Console]::SetError($stdErr)
+        }
+        [Console]::WriteLine("PSGallery Manager v$($script:AppVersion) - Console visible mode enabled.")
+    } catch { }
+}
+else {
+    try { [PSGalSuite.NativeMethods]::HideConsoleWindow() } catch { }
+}
 
 try {
 
@@ -669,11 +870,11 @@ function Invoke-AsyncTask {
 # ==============================================================================
 # 5. POWERSHELL GALLERY ODATA PARSER HELPERS
 # ==============================================================================
-$script:GalleryCategories = @(
-    'All Categories', 'Automation', 'Security', 'Networking', 'ActiveDirectory',
+$script:GalleryCategories = @('All Categories') + (@(
+    'Automation', 'Security', 'Networking', 'ActiveDirectory',
     'Azure', 'FileSystem', 'Windows', 'Utility', 'Reporting', 'Monitoring',
     'DevOps', 'GUI', 'Backup', 'Registry', 'DSC'
-)
+) | Sort-Object)
 
 $script:ODataParserBlock = {
     function Get-ODataVal {
@@ -1428,7 +1629,15 @@ $mainXaml = @"
                             </Grid.RowDefinitions>
 
                             <TextBlock x:Name="lblDetTitle" Grid.Row="0" Text="Select a package to view details" FontSize="15.5" FontWeight="SemiBold" Foreground="{Binding TextBrush, Source={StaticResource Theme}}" TextWrapping="Wrap" Margin="0,0,0,5"/>
-                            <TextBlock x:Name="lblDetMeta" Grid.Row="1" Text="" FontSize="12" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                            <StackPanel Grid.Row="1" Margin="0,0,0,10">
+                                <TextBlock x:Name="lblDetMeta" Text="" FontSize="12" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="lblDetProjectLinkWrap" FontSize="12" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" Visibility="Collapsed">
+                                    <Run Text="Project Site: " Foreground="{Binding MutedBrush, Source={StaticResource Theme}}"/>
+                                    <Hyperlink x:Name="lnkDetProjectUrl" Foreground="{Binding AccentBrush, Source={StaticResource Theme}}">
+                                        <Run x:Name="runDetProjectUrl" Text=""/>
+                                    </Hyperlink>
+                                </TextBlock>
+                            </StackPanel>
 
                             <TextBox x:Name="txtDetBody" Grid.Row="2" Style="{StaticResource ModernTextBox}" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top" Padding="10" Background="{Binding LogBrush, Source={StaticResource Theme}}"/>
 
@@ -1436,6 +1645,7 @@ $mainXaml = @"
                                 <Button x:Name="btnInstallPkg" Content="Install to PC" Style="{StaticResource PrimaryButton}" IsEnabled="False" Margin="0,3,8,3"/>
                                 <Button x:Name="btnDownloadPkg" Content="Download / Save" Style="{StaticResource SecondaryButton}" IsEnabled="False" Margin="0,3,8,3"/>
                                 <Button x:Name="btnViewCode" Content="Inspect Code" Style="{StaticResource SecondaryButton}" IsEnabled="False" Margin="0,3,8,3"/>
+                                <Button x:Name="btnOpenProjectUrl" Content="Project Site" Style="{StaticResource SecondaryButton}" IsEnabled="False" Margin="0,3,8,3" ToolTip="Open the package's Project Site URL in your browser"/>
                                 <Button x:Name="btnTranslate" Content="Translate" Style="{StaticResource SecondaryButton}" IsEnabled="False" Margin="0,3,8,3" ToolTip="Translate package description and release notes (auto-detects source language)"/>
                                 <ComboBox x:Name="cmbTargetLang" Style="{StaticResource ModernComboBox}" Width="134" IsEnabled="False" Margin="0,3,0,3"/>
                             </WrapPanel>
@@ -1787,7 +1997,7 @@ foreach ($ctrlName in @(
     'TxtHeaderSubtitle', 'TxtElevation', 'btnElevateNow', 'btnShortcutDlgTop', 'rbThemeAuto', 'rbThemeDark', 'rbThemeLight',
     'rbNavDiscover', 'rbNavMyScripts', 'rbNavPublish', 'rbNavSettings',
     'viewDiscover', 'cmbCategory', 'cmbItemType', 'cmbSort', 'txtSearch', 'btnSearch', 'btnPrevPage', 'lblPage', 'btnNextPage',
-    'dgvGallery', 'lblDetTitle', 'lblDetMeta', 'txtDetBody', 'btnInstallPkg', 'btnDownloadPkg', 'btnViewCode', 'btnTranslate', 'cmbTargetLang',
+    'dgvGallery', 'lblDetTitle', 'lblDetMeta', 'lblDetProjectLinkWrap', 'lnkDetProjectUrl', 'runDetProjectUrl', 'txtDetBody', 'btnInstallPkg', 'btnDownloadPkg', 'btnViewCode', 'btnOpenProjectUrl', 'btnTranslate', 'cmbTargetLang',
     'viewMyScripts', 'rbSubPublished', 'rbSubLocal', 'subViewPublished', 'txtPubUser', 'btnRefreshPub', 'btnPubDownload', 'btnPubInspect', 'btnPubOpenWeb', 'btnPubUnlist', 'dgvPublished',
     'subViewLocal', 'btnScanLocal', 'btnCheckUpdates', 'btnUpdateLocal', 'btnUninstallLocal', 'btnOpenLocalFolder', 'btnEditLocal', 'btnLocalShortcut', 'dgvLocal',
     'ctxLocalMenu', 'mnuLocalShortcut', 'mnuLocalEdit', 'mnuLocalFolder', 'mnuLocalUpdate', 'mnuLocalUninstall',
@@ -1866,6 +2076,9 @@ function Set-Status {
     $brush = New-Object System.Windows.Media.SolidColorBrush(([System.Windows.Media.ColorConverter]::ConvertFromString($hex)))
     $brush.Freeze()
     $StatusDot.Fill = $brush
+    if ($script:ShowConsole) {
+        try { [Console]::WriteLine("[Status][$Level] $Message") } catch { }
+    }
 }
 
 function Update-HeaderStatusBadges {
@@ -2596,6 +2809,226 @@ function Write-PubLog {
     $ts = (Get-Date).ToString('HH:mm:ss')
     $txtPubLog.AppendText("[$ts] [$Level] $Message`r`n")
     $txtPubLog.ScrollToEnd()
+    if ($script:ShowConsole) {
+        try { [Console]::WriteLine("[$ts] [$Level] $Message") } catch { }
+    }
+}
+
+$script:PubSelectedManifestPath = ''
+$script:PubSelectedBasePath     = ''
+
+function Find-ModuleManifestCandidates {
+    param([Parameter(Mandatory)][string]$RootFolder)
+
+    if (-not (Test-Path -LiteralPath $RootFolder -PathType Container)) {
+        return @()
+    }
+
+    $rootNorm = $RootFolder.TrimEnd('\', '/')
+    $rootLeaf = Split-Path $rootNorm -Leaf
+    $candidates = New-Object 'System.Collections.Generic.List[PSObject]'
+
+    $allPsd1 = @(Get-ChildItem -LiteralPath $rootNorm -Filter '*.psd1' -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+        $_.FullName -notmatch '\\(\.git|\.vs|\.vscode|node_modules|packages|TestResults|Tests?)\\'
+    })
+
+    foreach ($file in $allPsd1) {
+        $isModuleManifest = $false
+        $parsedVer = ''
+        try {
+            $data = Import-PowerShellDataFile -Path $file.FullName -ErrorAction Stop
+            if ($null -ne $data -and ($data.ContainsKey('ModuleVersion') -or $data.ContainsKey('RootModule') -or $data.ContainsKey('FunctionsToExport') -or $data.ContainsKey('GUID'))) {
+                $isModuleManifest = $true
+                if ($data.ContainsKey('ModuleVersion') -and $null -ne $data.ModuleVersion) {
+                    $parsedVer = [string]$data.ModuleVersion
+                }
+            }
+        }
+        catch {
+            try {
+                $raw = Get-Content -LiteralPath $file.FullName -Raw -ErrorAction Stop
+                if ($raw -match '(?m)^\s*ModuleVersion\s*=') {
+                    $isModuleManifest = $true
+                }
+            }
+            catch { }
+        }
+
+        if (-not $isModuleManifest) { continue }
+
+        $parentDir  = Split-Path $file.FullName -Parent
+        $parentLeaf = Split-Path $parentDir -Leaf
+        $baseName   = [System.IO.Path]::GetFileNameWithoutExtension($file.Name)
+
+        $rel = $file.FullName.Substring($rootNorm.Length).TrimStart('\', '/')
+        $depth = @($rel -split '[\\/]').Count - 1
+
+        $priority = 3
+        if (($parentDir -ieq $rootNorm) -and ($baseName -ieq $rootLeaf)) { $priority = 0 }
+        elseif ($parentDir -ieq $rootNorm) { $priority = 1 }
+        elseif ($baseName -ieq $parentLeaf) { $priority = 2 }
+
+        $candidates.Add([PSCustomObject]@{
+            ManifestPath      = $file.FullName
+            ModuleFolder      = $parentDir
+            ModuleName        = $baseName
+            Version           = $parsedVer
+            RelativePath      = $rel
+            Depth             = $depth
+            Priority          = $priority
+            NameMatchesFolder = ($baseName -ieq $parentLeaf)
+            Exists            = $true
+        })
+    }
+
+    return @($candidates | Sort-Object Priority, Depth, RelativePath)
+}
+
+function Show-ManifestPickerDialog {
+    param([Parameter(Mandatory)][object[]]$Candidates)
+
+    $useDark = Resolve-UseDarkMode -Mode $script:Config.ThemeMode
+    $mpXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:pm="clr-namespace:PSGalSuite;assembly=$themeAsm"
+        Title="Select Module Manifest (.psd1)" Width="640" Height="380" MinWidth="480" MinHeight="280"
+        WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" SnapsToDevicePixels="True">
+    <Window.Resources>
+        <pm:ThemeManager x:Key="Theme"/>
+        <Style x:Key="MPrimaryBtn" TargetType="Button">
+            <Setter Property="Background" Value="{Binding AccentBrush, Source={StaticResource Theme}}"/><Setter Property="Foreground" Value="{Binding AccentTextBrush, Source={StaticResource Theme}}"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Padding" Value="16,7"/><Setter Property="Cursor" Value="Hand"/><Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter>
+        </Style>
+        <Style x:Key="MSecondaryBtn" TargetType="Button">
+            <Setter Property="Background" Value="{Binding CardBrush, Source={StaticResource Theme}}"/><Setter Property="Foreground" Value="{Binding TextBrush, Source={StaticResource Theme}}"/><Setter Property="BorderBrush" Value="{Binding BorderBrush, Source={StaticResource Theme}}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="12,6"/><Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter>
+        </Style>
+    </Window.Resources>
+    <Window.Background><Binding Path="BgBrush" Source="{StaticResource Theme}"/></Window.Background>
+    <Window.Foreground><Binding Path="TextBrush" Source="{StaticResource Theme}"/></Window.Foreground>
+    <Grid Margin="16">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <TextBlock Grid.Row="0" Text="Multiple module manifests were found in this folder tree. Select the manifest to load:" TextWrapping="Wrap" Margin="0,0,0,10"/>
+        <Border Grid.Row="1" Background="{Binding SurfaceBrush, Source={StaticResource Theme}}" BorderBrush="{Binding BorderBrush, Source={StaticResource Theme}}" BorderThickness="1" CornerRadius="8" Padding="4">
+            <ListBox x:Name="LstManifests" Background="Transparent" BorderThickness="0" Foreground="{Binding TextBrush, Source={StaticResource Theme}}">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Margin="4,3">
+                            <TextBlock Text="{Binding ModuleName}" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding RelativePath}" FontSize="11.5" Foreground="{Binding MutedBrush, Source={StaticResource Theme}}"/>
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Border>
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button x:Name="BtnCancelManifest" Content="Cancel" Style="{StaticResource MSecondaryBtn}" Margin="0,0,8,0"/>
+            <Button x:Name="BtnUseManifest" Content="Use Selected Manifest" Style="{StaticResource MPrimaryBtn}"/>
+        </StackPanel>
+    </Grid>
+</Window>
+"@
+
+    [xml]$mxml = $mpXaml
+    $mpWin = [System.Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader($mxml)))
+    $mpWin.Owner = $window
+    $mpWin.Resources['Theme'].Configure($useDark, $script:IsAdmin)
+    $mpWin.Add_SourceInitialized({
+        $mhwnd = (New-Object System.Windows.Interop.WindowInteropHelper($mpWin)).Handle
+        if ($mhwnd -ne [IntPtr]::Zero) { [PSGalSuite.NativeMethods]::ApplyWindowChromeAttributes($mhwnd, $useDark) }
+    })
+
+    $lst    = $mpWin.FindName('LstManifests')
+    $btnUse = $mpWin.FindName('BtnUseManifest')
+    $btnCan = $mpWin.FindName('BtnCancelManifest')
+
+    $lst.ItemsSource = $Candidates
+    $lst.SelectedIndex = 0
+
+    $script:PickedManifestCandidate = $null
+    $btnUse.Add_Click({
+        if ($null -ne $lst.SelectedItem) { $script:PickedManifestCandidate = $lst.SelectedItem; $mpWin.DialogResult = $true; $mpWin.Close() }
+    })
+    $lst.Add_MouseDoubleClick({
+        if ($null -ne $lst.SelectedItem) { $script:PickedManifestCandidate = $lst.SelectedItem; $mpWin.DialogResult = $true; $mpWin.Close() }
+    })
+    $btnCan.Add_Click({ $mpWin.DialogResult = $false; $mpWin.Close() })
+
+    [void]$mpWin.ShowDialog()
+    return $script:PickedManifestCandidate
+}
+
+function Resolve-PubModuleTarget {
+    param(
+        [Parameter(Mandatory)][string]$InputPath,
+        [bool]$AllowPrompt = $false
+    )
+
+    $clean = $InputPath.Trim().Trim('"')
+    if ([string]::IsNullOrWhiteSpace($clean)) { return $null }
+
+    if ((Test-Path -LiteralPath $clean -PathType Leaf) -and ($clean -match '\.psd1$')) {
+        $parentDir  = Split-Path $clean -Parent
+        $parentLeaf = Split-Path $parentDir -Leaf
+        $baseName   = [System.IO.Path]::GetFileNameWithoutExtension($clean)
+        return [PSCustomObject]@{
+            ManifestPath      = $clean
+            ModuleFolder      = $parentDir
+            ModuleName        = $baseName
+            NameMatchesFolder = ($baseName -ieq $parentLeaf)
+            Exists            = $true
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $clean -PathType Container)) {
+        $leaf = Split-Path $clean -Leaf
+        return [PSCustomObject]@{
+            ManifestPath      = (Join-Path $clean "$leaf.psd1")
+            ModuleFolder      = $clean
+            ModuleName        = $leaf
+            NameMatchesFolder = $true
+            Exists            = $false
+        }
+    }
+
+    $cleanNorm = $clean.TrimEnd('\', '/')
+    if (($script:PubSelectedBasePath -ieq $cleanNorm) -and (-not [string]::IsNullOrWhiteSpace($script:PubSelectedManifestPath)) -and (Test-Path -LiteralPath $script:PubSelectedManifestPath -PathType Leaf)) {
+        $pDir  = Split-Path $script:PubSelectedManifestPath -Parent
+        $pLeaf = Split-Path $pDir -Leaf
+        $bName = [System.IO.Path]::GetFileNameWithoutExtension($script:PubSelectedManifestPath)
+        return [PSCustomObject]@{
+            ManifestPath      = $script:PubSelectedManifestPath
+            ModuleFolder      = $pDir
+            ModuleName        = $bName
+            NameMatchesFolder = ($bName -ieq $pLeaf)
+            Exists            = $true
+        }
+    }
+
+    $candidates = @(Find-ModuleManifestCandidates -RootFolder $cleanNorm)
+    if ($candidates.Count -eq 1) {
+        return $candidates[0]
+    }
+    elseif ($candidates.Count -gt 1) {
+        if ($candidates[0].Priority -eq 0) {
+            return $candidates[0]
+        }
+        if ($AllowPrompt) {
+            $picked = Show-ManifestPickerDialog -Candidates $candidates
+            if ($null -ne $picked) { return $picked }
+        }
+        return $candidates[0]
+    }
+
+    $leaf = Split-Path $cleanNorm -Leaf
+    return [PSCustomObject]@{
+        ManifestPath      = (Join-Path $cleanNorm "$leaf.psd1")
+        ModuleFolder      = $cleanNorm
+        ModuleName        = $leaf
+        NameMatchesFolder = $true
+        Exists            = $false
+    }
 }
 
 function Enable-DotNetStrongCrypto {
@@ -2764,7 +3197,7 @@ function Clear-PubMetadataFields {
 }
 
 function Import-PubTargetMetadata {
-    param([string]$TargetPath, [bool]$IsScript, [switch]$QuietMissing)
+    param([string]$TargetPath, [bool]$IsScript, [switch]$QuietMissing, [object]$ResolvedModule = $null)
     $lblPubLiveVer.Text = 'Live Gallery Version: Not checked'
     Clear-PubMetadataFields -ApplyShareableDefaults $false
     if ([string]::IsNullOrWhiteSpace($TargetPath)) { Clear-PubMetadataFields -ApplyShareableDefaults $true; return }
@@ -2816,12 +3249,18 @@ function Import-PubTargetMetadata {
         }
     }
     else {
-        if (-not (Test-Path -LiteralPath $TargetPath -PathType Container)) {
+        $isFolder = Test-Path -LiteralPath $TargetPath -PathType Container
+        $isPsd1   = (Test-Path -LiteralPath $TargetPath -PathType Leaf) -and ($TargetPath -match '\.psd1$')
+        if (-not $isFolder -and -not $isPsd1) {
             if (-not $QuietMissing) { Write-PubLog "Folder no longer exists on disk: $TargetPath" 'WARN' }
             return
         }
-        $moduleName = Split-Path $TargetPath -Leaf; $manifestPath = Join-Path $TargetPath "$moduleName.psd1"
-        if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+        $modTarget    = if ($null -ne $ResolvedModule) { $ResolvedModule } else { Resolve-PubModuleTarget -InputPath $TargetPath -AllowPrompt:$false }
+        $moduleName   = $modTarget.ModuleName
+        $manifestPath = $modTarget.ManifestPath
+        if ($modTarget.Exists -and (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+            $script:PubSelectedBasePath     = $TargetPath.Trim().Trim('"').TrimEnd('\', '/')
+            $script:PubSelectedManifestPath = $manifestPath
             try {
                 $modData = $null; try { $modData = Import-PowerShellDataFile -Path $manifestPath -ErrorAction Stop } catch { }
                 $modInfo = $null; try { $modInfo = Test-ModuleManifest -Path $manifestPath -ErrorAction Stop } catch { }
@@ -2844,7 +3283,7 @@ function Import-PubTargetMetadata {
                     $txtPubLicUri.Text    = [string](Get-SafeProp $psData 'LicenseUri' '')
                     $psNotes              = @(Get-SafeProp $psData 'ReleaseNotes' @())
                     $txtPubNotes.Text     = if ($psNotes.Count -gt 0) { ($psNotes -join "`r`n").Trim() } else { '' }
-                    Write-PubLog "Loaded metadata from '$moduleName.psd1'."
+                    Write-PubLog "Loaded metadata from '$manifestPath'."
                 } else {
                     Clear-PubMetadataFields -ApplyShareableDefaults $true
                     Write-PubLog "Found '$moduleName.psd1' but could not parse its fields." 'WARN'
@@ -2855,7 +3294,7 @@ function Import-PubTargetMetadata {
             }
         } else {
             Clear-PubMetadataFields -ApplyShareableDefaults $true
-            Write-PubLog "No '$moduleName.psd1' found in folder. Fill in required (*) fields to generate one automatically." 'WARN'
+            Write-PubLog "No module manifest (.psd1) found in '$TargetPath' or its subfolders. Fill in required (*) fields to generate '$moduleName.psd1' automatically." 'WARN'
         }
     }
 }
@@ -2962,7 +3401,11 @@ function Sync-PubScriptMetadata {
 function Sync-PubModuleMetadata {
     param([string]$FolderPath)
     if ([string]::IsNullOrWhiteSpace($txtPubDesc.Text)) { throw 'Description cannot be empty.' }
-    $moduleName = Split-Path $FolderPath -Leaf; $manifestPath = Join-Path $FolderPath "$moduleName.psd1"; $psm1Path = Join-Path $FolderPath "$moduleName.psm1"
+    $modTarget    = Resolve-PubModuleTarget -InputPath $FolderPath -AllowPrompt:$false
+    $moduleName   = $modTarget.ModuleName
+    $manifestPath = $modTarget.ManifestPath
+    $moduleFolder = $modTarget.ModuleFolder
+    $psm1Path     = Join-Path $moduleFolder "$moduleName.psm1"
     $manifestParams = @{ Path = $manifestPath; ModuleVersion = $txtPubVersion.Text.Trim(); Author = $txtPubAuthor.Text.Trim(); Description = $txtPubDesc.Text.Trim() }
     if (-not [string]::IsNullOrWhiteSpace($txtPubCompany.Text))   { $manifestParams['CompanyName']  = $txtPubCompany.Text.Trim() }
     if (-not [string]::IsNullOrWhiteSpace($txtPubCopyright.Text)) { $manifestParams['Copyright']    = $txtPubCopyright.Text.Trim() }
@@ -2983,10 +3426,17 @@ function Sync-PubModuleMetadata {
         Update-ModuleManifest @manifestParams -ErrorAction Stop
     } else {
         Write-PubLog "No '$moduleName.psd1' found. Creating new module manifest..."
-        if (Test-Path -LiteralPath $psm1Path -PathType Leaf) { $manifestParams['RootModule'] = "$moduleName.psm1" }
-        else { Write-PubLog "Warning: '$moduleName.psm1' not found in folder. Ensure RootModule is configured if needed." 'WARN' }
+        if (Test-Path -LiteralPath $psm1Path -PathType Leaf) {
+            $manifestParams['RootModule'] = "$moduleName.psm1"
+        }
+        else {
+            $anyPsm1 = Get-ChildItem -LiteralPath $moduleFolder -Filter '*.psm1' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($null -ne $anyPsm1) { $manifestParams['RootModule'] = $anyPsm1.Name }
+            else { Write-PubLog "Warning: '$moduleName.psm1' not found in folder. Ensure RootModule is configured if needed." 'WARN' }
+        }
         New-ModuleManifest @manifestParams -ErrorAction Stop
     }
+    return $modTarget
 }
 
 function Set-PubUiBusyState {
@@ -3126,6 +3576,18 @@ function Invoke-InstallPackage {
     $scope = Get-EffectiveScope
     if ([System.Windows.MessageBox]::Show($window, "Install $($Pkg.Type) '$($Pkg.Id)' (v$($Pkg.Version)) to your computer?`n`nTarget Scope: $scope", 'Confirm Installation', 'YesNo', 'Question') -ne 'Yes') { return }
 
+    $wantShortcut = $false
+    if ($Pkg.Type -eq 'Script') {
+        $scReply = [System.Windows.MessageBox]::Show(
+            $window,
+            "Would you like to create a Desktop shortcut (.lnk) for '$($Pkg.Id)' once installation finishes?`n`n- Yes: Install the script, then open the Desktop Shortcut Creator`n- No: Just install the script",
+            'Create Desktop Shortcut?',
+            'YesNo',
+            'Question'
+        )
+        $wantShortcut = ($scReply -eq 'Yes')
+    }
+
     Set-Status -Message "Installing $($Pkg.Type) '$($Pkg.Id)' ($scope)..." -Level 'Info'
     $btnInstallPkg.IsEnabled = $false
     $work = {
@@ -3135,11 +3597,47 @@ function Invoke-InstallPackage {
         if (-not (Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' })) {
             Install-PackageProvider -Name NuGet -MinimumVersion '2.8.5.201' -Force -Scope CurrentUser -ErrorAction Stop | Out-Null
         }
+        $installedScriptPath = ''
         if ($type -eq 'Script') {
             $p = @{ Name = $id; Scope = $targetScope; Force = $true; ErrorAction = 'Stop' }
             $m = Get-Command Install-Script -ErrorAction SilentlyContinue
             if ($null -ne $m -and $m.Parameters.ContainsKey('AcceptLicense')) { $p['AcceptLicense'] = $true }
             Install-Script @p
+
+            $inst = Get-InstalledScript -Name $id -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($null -ne $inst -and $null -ne $inst.PSObject.Properties['InstalledLocation'] -and -not [string]::IsNullOrWhiteSpace($inst.InstalledLocation)) {
+                $cand = Join-Path $inst.InstalledLocation "$id.ps1"
+                if (Test-Path -LiteralPath $cand -PathType Leaf) {
+                    $installedScriptPath = $cand
+                }
+            }
+            if ([string]::IsNullOrWhiteSpace($installedScriptPath)) {
+                $isCore = ($PSVersionTable.PSEdition -eq 'Core')
+                $scriptDirs = if ($targetScope -eq 'AllUsers') {
+                    if ($isCore) {
+                        @((Join-Path $env:ProgramFiles 'PowerShell\Scripts'), (Join-Path $env:ProgramFiles 'WindowsPowerShell\Scripts'))
+                    }
+                    else {
+                        @((Join-Path $env:ProgramFiles 'WindowsPowerShell\Scripts'), (Join-Path $env:ProgramFiles 'PowerShell\Scripts'))
+                    }
+                }
+                else {
+                    $docs = [Environment]::GetFolderPath('MyDocuments')
+                    if ($isCore) {
+                        @((Join-Path $docs 'PowerShell\Scripts'), (Join-Path $docs 'WindowsPowerShell\Scripts'))
+                    }
+                    else {
+                        @((Join-Path $docs 'WindowsPowerShell\Scripts'), (Join-Path $docs 'PowerShell\Scripts'))
+                    }
+                }
+                foreach ($sd in $scriptDirs) {
+                    $cand = Join-Path $sd "$id.ps1"
+                    if (Test-Path -LiteralPath $cand -PathType Leaf) {
+                        $installedScriptPath = $cand
+                        break
+                    }
+                }
+            }
         }
         else {
             $p = @{ Name = $id; Scope = $targetScope; Force = $true; AllowClobber = $true; ErrorAction = 'Stop' }
@@ -3147,9 +3645,12 @@ function Invoke-InstallPackage {
             if ($null -ne $m -and $m.Parameters.ContainsKey('AcceptLicense')) { $p['AcceptLicense'] = $true }
             Install-Module @p
         }
-        return "Successfully installed $type '$id' ($targetScope)."
+        return [PSCustomObject]@{
+            Message             = "Successfully installed $type '$id' ($targetScope)."
+            InstalledScriptPath = $installedScriptPath
+        }
     }
-    Invoke-AsyncTask -Work $work -ArgumentList @($Pkg.Id, $Pkg.Type, $scope) -OnComplete {
+    Invoke-AsyncTask -Work $work -ArgumentList @($Pkg.Id, $Pkg.Type, $scope) -State @{ Pkg = $Pkg; WantShortcut = $wantShortcut } -OnComplete {
         param($res, $err, $state)
         $btnInstallPkg.IsEnabled = ($null -ne $dgvGallery.SelectedItem)
         if ($err) {
@@ -3157,11 +3658,25 @@ function Invoke-InstallPackage {
             [System.Windows.MessageBox]::Show($window, "Installation failed:`n$err", 'Install Error', 'OK', 'Error') | Out-Null
         }
         else {
-            $msg = ($res | Out-String).Trim()
+            $resObj = $res | Select-Object -First 1
+            $msg = if ($null -ne $resObj -and $null -ne $resObj.PSObject.Properties['Message']) { [string]$resObj.Message } else { ($res | Out-String).Trim() }
+            $installedScriptPath = if ($null -ne $resObj -and $null -ne $resObj.PSObject.Properties['InstalledScriptPath']) { [string]$resObj.InstalledScriptPath } else { '' }
             Set-Status -Message $msg -Level 'Success'
             $script:CurrentLocalResults = @()
             if ($script:ActiveMainTab -eq 'MyScripts' -and $script:ActiveMySubTab -eq 'Local') { Invoke-ScanLocalPackages }
-            [System.Windows.MessageBox]::Show($window, $msg, 'Installation Complete', 'OK', 'Information') | Out-Null
+
+            if ($state.WantShortcut) {
+                if (-not [string]::IsNullOrWhiteSpace($installedScriptPath) -and (Test-Path -LiteralPath $installedScriptPath -PathType Leaf)) {
+                    Show-DesktopShortcutDialog -DefaultScriptPath $installedScriptPath
+                }
+                else {
+                    [System.Windows.MessageBox]::Show($window, "$msg`n`nCould not locate the installed .ps1 file automatically; please browse for it in the Desktop Shortcut Creator.", 'Installation Complete', 'OK', 'Information') | Out-Null
+                    Show-DesktopShortcutDialog -DefaultScriptPath ''
+                }
+            }
+            else {
+                [System.Windows.MessageBox]::Show($window, $msg, 'Installation Complete', 'OK', 'Information') | Out-Null
+            }
         }
     }
 }
@@ -3355,11 +3870,26 @@ function Get-SelectedTargetLangCode {
     return 'en'
 }
 
+function Get-ValidHttpUrl {
+    param([string]$Url)
+    if ([string]::IsNullOrWhiteSpace($Url)) { return $null }
+    $trimmed = $Url.Trim()
+    $uri = $null
+    if ([uri]::TryCreate($trimmed, [System.UriKind]::Absolute, [ref]$uri)) {
+        if ($uri.Scheme -in @('http', 'https')) {
+            return $uri.AbsoluteUri
+        }
+    }
+    return $null
+}
+
 function Update-GalleryDetailsPane {
     param([PSCustomObject]$Pkg)
     $script:CurrentDetailsPkg = $Pkg; $script:IsShowingTranslation = $false; $btnTranslate.Content = 'Translate'
     if ($null -eq $Pkg) {
         $script:SelectedGalleryPkgId = ''; $lblDetTitle.Text = 'No package selected'; $lblDetMeta.Text = ''; $txtDetBody.Text = ''
+        $runDetProjectUrl.Text = ''; $lblDetProjectLinkWrap.Visibility = [System.Windows.Visibility]::Collapsed
+        $btnOpenProjectUrl.IsEnabled = $false; $btnOpenProjectUrl.Tag = $null
         foreach ($b in @($btnInstallPkg, $btnDownloadPkg, $btnViewCode, $btnTranslate, $cmbTargetLang)) { $b.IsEnabled = $false }
         return
     }
@@ -3377,6 +3907,24 @@ function Update-GalleryDetailsPane {
     else {
         $lblDetMeta.Text = "Type: $($Pkg.Type)   |   Author: $($Pkg.Authors)`r`nDownloads: $($Pkg.Downloads.ToString('N0')) (loading exact...)   |   Published: $($Pkg.Published)"
     }
+
+    $validProjUrl = Get-ValidHttpUrl -Url $Pkg.ProjectUrl
+    if ($validProjUrl) {
+        $runDetProjectUrl.Text = $validProjUrl
+        $lnkDetProjectUrl.ToolTip = "Open $validProjUrl"
+        $lblDetProjectLinkWrap.Visibility = [System.Windows.Visibility]::Visible
+        $btnOpenProjectUrl.IsEnabled = $true
+        $btnOpenProjectUrl.Tag = $validProjUrl
+        $btnOpenProjectUrl.ToolTip = "Open Project Site: $validProjUrl"
+    }
+    else {
+        $runDetProjectUrl.Text = ''
+        $lblDetProjectLinkWrap.Visibility = [System.Windows.Visibility]::Collapsed
+        $btnOpenProjectUrl.IsEnabled = $false
+        $btnOpenProjectUrl.Tag = $null
+        $btnOpenProjectUrl.ToolTip = 'No Project Site URL listed for this package'
+    }
+
     $txtDetBody.Text = Format-PackageDetailsBody -Pkg $Pkg
     foreach ($b in @($btnInstallPkg, $btnDownloadPkg, $btnViewCode, $btnTranslate, $cmbTargetLang)) { $b.IsEnabled = $true }
     if ($isCached) { return }
@@ -3674,13 +4222,44 @@ $btnOpenShortcutTool.Add_Click({ Show-DesktopShortcutDialog -DefaultScriptPath $
 $btnOpenApiKeysPage.Add_Click({ Start-Process 'https://www.powershellgallery.com/account/apikeys' })
 
 $btnElevateNow.Add_Click({
-    $hostExe = Get-PowerShellHostPath; $scriptFile = $PSCommandPath
-    if ($scriptFile -and (Test-Path -LiteralPath $scriptFile -PathType Leaf)) {
-        try {
-            Start-Process -FilePath $hostExe -ArgumentList (New-PowerShellRelaunchArgs -ScriptFile $scriptFile) -Verb RunAs -WindowStyle Hidden -ErrorAction Stop
+    try {
+        if ($script:IsCompiledExe) {
+            $exeArgs = if ($script:ShowConsole) { @('-NoElevate', '-ShowConsole') } else { '-NoElevate' }
+            Start-Process -FilePath $script:SelfExe -ArgumentList $exeArgs -Verb RunAs -ErrorAction Stop
             $window.Close()
         }
-        catch { Set-Status -Message 'UAC elevation cancelled; remaining in Standard mode.' -Level 'Error' }
+        else {
+            $hostExe    = Get-PowerShellHostPath
+            $scriptFile = $PSCommandPath
+            if ($scriptFile -and (Test-Path -LiteralPath $scriptFile -PathType Leaf)) {
+                $argString = (New-PowerShellRelaunchArgs -ScriptFile $scriptFile) -join ' '
+                $startParams = @{
+                    FilePath     = $hostExe
+                    ArgumentList = $argString
+                    Verb         = 'RunAs'
+                    ErrorAction  = 'Stop'
+                }
+                if (-not $script:ShowConsole) {
+                    $startParams['WindowStyle'] = 'Hidden'
+                }
+                Start-Process @startParams
+                $window.Close()
+            }
+            else {
+                Set-Status -Message 'Unable to determine script path for elevation.' -Level 'Error'
+            }
+        }
+    }
+    catch {
+        $ex = $_.Exception
+        if (($ex -is [System.ComponentModel.Win32Exception] -and $ex.NativeErrorCode -eq 1223) -or
+            ($ex.InnerException -is [System.ComponentModel.Win32Exception] -and $ex.InnerException.NativeErrorCode -eq 1223) -or
+            ($ex.Message -match 'canceled by the user|cancelled by the user')) {
+            Set-Status -Message 'UAC elevation cancelled; remaining in Standard mode.' -Level 'Error'
+        }
+        else {
+            Set-Status -Message "Elevation failed: $($ex.Message)" -Level 'Error'
+        }
     }
 })
 
@@ -3696,6 +4275,26 @@ $dgvGallery.Add_SelectionChanged({ if ($null -ne $dgvGallery.SelectedItem) { Upd
 $btnInstallPkg.Add_Click({ if ($null -ne $dgvGallery.SelectedItem) { Invoke-InstallPackage -Pkg $dgvGallery.SelectedItem } })
 $btnDownloadPkg.Add_Click({ if ($null -ne $dgvGallery.SelectedItem) { Invoke-DownloadPackage -Pkg $dgvGallery.SelectedItem } })
 $btnViewCode.Add_Click({ if ($null -ne $dgvGallery.SelectedItem) { Invoke-InspectPackageCode -Pkg $dgvGallery.SelectedItem } })
+
+$openProjectSite = {
+    $pkg = $script:CurrentDetailsPkg
+    $url = if ($null -ne $btnOpenProjectUrl.Tag) { [string]$btnOpenProjectUrl.Tag } elseif ($null -ne $pkg) { Get-ValidHttpUrl -Url $pkg.ProjectUrl } else { $null }
+    if ([string]::IsNullOrWhiteSpace($url)) {
+        Set-Status -Message 'This package does not list a valid Project Site URL.' -Level 'Info'
+        return
+    }
+    try {
+        Start-Process $url
+        Set-Status -Message "Opened Project Site: $url" -Level 'Info'
+    }
+    catch {
+        Set-Status -Message "Could not open Project Site: $($_.Exception.Message)" -Level 'Error'
+        [System.Windows.MessageBox]::Show($window, "Could not open Project Site URL:`n$($_.Exception.Message)", 'Open URL Error', 'OK', 'Error') | Out-Null
+    }
+}
+$btnOpenProjectUrl.Add_Click($openProjectSite)
+$lnkDetProjectUrl.Add_Click($openProjectSite)
+
 $btnTranslate.Add_Click({ Invoke-TranslatePackageDetails })
 $cmbTargetLang.Add_SelectionChanged({ if ($script:IsShowingTranslation -and ($null -ne $script:CurrentDetailsPkg)) { Invoke-TranslatePackageDetails -ForceTranslate } })
 
@@ -4139,8 +4738,27 @@ $txtPubPath.Add_LostFocus({
     $typedPath = $txtPubPath.Text.Trim()
     if (-not [string]::IsNullOrWhiteSpace($typedPath)) {
         $isScript = [bool]$rbPubScript.IsChecked
-        $exists = if ($isScript) { Test-Path -LiteralPath $typedPath -PathType Leaf } else { Test-Path -LiteralPath $typedPath -PathType Container }
-        if ($exists) { Add-PubRecentPackage -Path $typedPath -Type $(if ($isScript) { 'Script' } else { 'Module' }); Import-PubTargetMetadata -TargetPath $typedPath -IsScript $isScript -QuietMissing; return }
+        if ($isScript) {
+            if (Test-Path -LiteralPath $typedPath -PathType Leaf) {
+                Add-PubRecentPackage -Path $typedPath -Type 'Script'
+                Import-PubTargetMetadata -TargetPath $typedPath -IsScript $true -QuietMissing
+                return
+            }
+        }
+        else {
+            $isDir  = Test-Path -LiteralPath $typedPath -PathType Container
+            $isPsd1 = (Test-Path -LiteralPath $typedPath -PathType Leaf) -and ($typedPath -match '\.psd1$')
+            if ($isDir -or $isPsd1) {
+                $script:PubSelectedManifestPath = ''
+                $script:PubSelectedBasePath     = ''
+                $resolvedMod = Resolve-PubModuleTarget -InputPath $typedPath -AllowPrompt:$false
+                $effectivePath = if ($null -ne $resolvedMod -and $resolvedMod.Exists -and $resolvedMod.NameMatchesFolder) { $resolvedMod.ModuleFolder } elseif ($isPsd1) { $resolvedMod.ModuleFolder } else { $typedPath }
+                $txtPubPath.Text = $effectivePath
+                Add-PubRecentPackage -Path $effectivePath -Type 'Module'
+                Import-PubTargetMetadata -TargetPath $effectivePath -IsScript $false -QuietMissing -ResolvedModule $resolvedMod
+                return
+            }
+        }
     }
     Save-PubStateToConfig
 })
@@ -4154,8 +4772,25 @@ $btnPubBrowse.Add_Click({
         if ($dlg.ShowDialog($window) -eq $true) { $txtPubPath.Text = $dlg.FileName; Add-PubRecentPackage -Path $dlg.FileName -Type 'Script'; Write-PubLog "Selected script: $($dlg.FileName)"; Import-PubTargetMetadata -TargetPath $dlg.FileName -IsScript $true }
     }
     else {
-        $chosenDir = Select-FolderPathDialog -Title 'Select the PowerShell Module Folder (must match your .psd1/.psm1 name)' -InitialPath $txtPubPath.Text.Trim() -Owner $window
-        if (-not [string]::IsNullOrWhiteSpace($chosenDir)) { $txtPubPath.Text = $chosenDir; Add-PubRecentPackage -Path $chosenDir -Type 'Module'; Write-PubLog "Selected module folder: $chosenDir"; Import-PubTargetMetadata -TargetPath $chosenDir -IsScript $false }
+        $chosenDir = Select-FolderPathDialog -Title 'Select the PowerShell Module or Project Folder' -InitialPath $txtPubPath.Text.Trim() -Owner $window
+        if (-not [string]::IsNullOrWhiteSpace($chosenDir)) {
+            $script:PubSelectedManifestPath = ''
+            $script:PubSelectedBasePath     = ''
+            $resolvedMod = Resolve-PubModuleTarget -InputPath $chosenDir -AllowPrompt:$true
+            $effectivePath = if ($null -ne $resolvedMod -and $resolvedMod.Exists -and $resolvedMod.NameMatchesFolder) { $resolvedMod.ModuleFolder } else { $chosenDir }
+            $txtPubPath.Text = $effectivePath
+            Add-PubRecentPackage -Path $effectivePath -Type 'Module'
+            Write-PubLog "Selected module folder: $effectivePath"
+            if ($null -ne $resolvedMod -and $resolvedMod.Exists) {
+                if ($resolvedMod.ModuleFolder -ine $chosenDir) {
+                    Write-PubLog "Found nested module '$($resolvedMod.ModuleName)' at: $($resolvedMod.ManifestPath)" 'INFO'
+                }
+                elseif (-not $resolvedMod.NameMatchesFolder) {
+                    Write-PubLog "Loaded manifest '$($resolvedMod.ModuleName).psd1' (folder name differs; will auto-stage on publish)." 'INFO'
+                }
+            }
+            Import-PubTargetMetadata -TargetPath $effectivePath -IsScript $false -ResolvedModule $resolvedMod
+        }
     }
 })
 
@@ -4188,7 +4823,7 @@ $btnPubSaveMeta.Add_Click({
     if ([string]::IsNullOrWhiteSpace($txtPubVersion.Text) -or [string]::IsNullOrWhiteSpace($txtPubAuthor.Text)) { [System.Windows.MessageBox]::Show($window, 'Version, Author, and Description are required fields.', 'Missing Metadata', 'OK', 'Warning') | Out-Null; return }
     try {
         if ($isScript) { Sync-PubScriptMetadata -FilePath $targetPath; $fileLabel = Split-Path $targetPath -Leaf }
-        else { Sync-PubModuleMetadata -FolderPath $targetPath; $fileLabel = "$(Split-Path $targetPath -Leaf).psd1" }
+        else { $modTarget = Sync-PubModuleMetadata -FolderPath $targetPath; $fileLabel = Split-Path $modTarget.ManifestPath -Leaf }
         $lblPubUploadState.Text = 'Status: Metadata Saved'; Write-PubLog "Successfully wrote updated metadata to '$fileLabel'." 'SUCCESS'
         [System.Windows.MessageBox]::Show($window, "Metadata changes have been written to '$fileLabel'.", 'Metadata Saved', 'OK', 'Information') | Out-Null
     } catch { $lblPubUploadState.Text = 'Status: Save Failed'; Write-PubLog "Failed to write metadata: $($_.Exception.Message)" 'ERROR'; [System.Windows.MessageBox]::Show($window, "Failed to save metadata:`n$($_.Exception.Message)", 'Save Error', 'OK', 'Error') | Out-Null }
@@ -4231,7 +4866,7 @@ $btnPubCheckLive.Add_Click({
     $targetPath = $txtPubPath.Text.Trim(); $repo = if ([string]::IsNullOrWhiteSpace($txtPubRepo.Text)) { 'PSGallery' } else { $txtPubRepo.Text.Trim() }; $isScript = [bool]$rbPubScript.IsChecked
     if ($isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Leaf)) { [System.Windows.MessageBox]::Show($window, 'Select a valid .ps1 file first.', 'Missing File', 'OK', 'Warning') | Out-Null; return }
     if (-not $isScript -and -not (Test-Path -LiteralPath $targetPath -PathType Container)) { [System.Windows.MessageBox]::Show($window, 'Select a valid module folder first.', 'Missing Folder', 'OK', 'Warning') | Out-Null; return }
-    $pkgName = if ($isScript) { [System.IO.Path]::GetFileNameWithoutExtension($targetPath) } else { Split-Path $targetPath -Leaf }
+    $pkgName = if ($isScript) { [System.IO.Path]::GetFileNameWithoutExtension($targetPath) } else { (Resolve-PubModuleTarget -InputPath $targetPath -AllowPrompt:$false).ModuleName }
     Set-PubUiBusyState -IsBusy $true; $lblPubLiveVer.Text = 'Live Gallery Version: Checking...'; $lblPubUploadState.Text = "Status: Querying $repo..."; Write-PubLog "Checking live version of '$pkgName' on $repo..."
     $work = {
         param($name, $repoName, $isScriptPkg)
@@ -4279,14 +4914,15 @@ $btnPubValidate.Add_Click({
     try {
         if ([bool]$chkPubAutoMeta.IsChecked) {
             if ([string]::IsNullOrWhiteSpace($txtPubDesc.Text) -or [string]::IsNullOrWhiteSpace($txtPubVersion.Text) -or [string]::IsNullOrWhiteSpace($txtPubAuthor.Text)) { throw 'Version, Author, and Description are required fields.' }
-            if ($isScript) { Sync-PubScriptMetadata -FilePath $targetPath } else { Sync-PubModuleMetadata -FolderPath $targetPath }
+            if ($isScript) { Sync-PubScriptMetadata -FilePath $targetPath } else { [void](Sync-PubModuleMetadata -FolderPath $targetPath) }
         }
         if ($isScript) {
             $r = if (Get-Command Test-PSScriptFileInfo -ErrorAction SilentlyContinue) { Test-PSScriptFileInfo -Path $targetPath -ErrorAction Stop } else { Test-ScriptFileInfo -Path $targetPath -ErrorAction Stop }
             Write-PubLog "Script validation PASSED: $(Get-SafeProp $r 'Name' (Split-Path $targetPath -Leaf)) v$(Get-SafeProp $r 'Version' $txtPubVersion.Text) by $(Get-SafeProp $r 'Author' $txtPubAuthor.Text)" 'SUCCESS'
         } else {
-            $modName = Split-Path $targetPath -Leaf; $mPath = Join-Path $targetPath "$modName.psd1"
-            if (-not (Test-Path -LiteralPath $mPath -PathType Leaf)) { throw "Expected manifest '$modName.psd1' not found." }
+            $modTarget = Resolve-PubModuleTarget -InputPath $targetPath -AllowPrompt:$false
+            $mPath = $modTarget.ManifestPath
+            if (-not (Test-Path -LiteralPath $mPath -PathType Leaf)) { throw "Expected manifest '$mPath' not found." }
             $r = Test-ModuleManifest -Path $mPath -ErrorAction Stop
             Write-PubLog "Module validation PASSED: $($r.Name) v$($r.Version) by $($r.Author)" 'SUCCESS'
         }
@@ -4320,7 +4956,12 @@ $pubUploadTimer.Add_Tick({
                 [System.Windows.MessageBox]::Show($window, "Published $($job.TypeLabel) '$($job.PackageName)' (v$($job.PublishedVersion)) successfully to $($job.Repo)!", 'Upload Complete', 'OK', 'Information') | Out-Null
             }
         } catch { $lblPubUploadState.Text = 'Status: Publish Failed'; Write-PubLog "Publish FAILED: $($_.Exception.Message)" 'ERROR'; [System.Windows.MessageBox]::Show($window, "Failed to publish $($job.TypeLabel):`n$($_.Exception.Message)", 'Publish Error', 'OK', 'Error') | Out-Null }
-        finally { $job.Instance.Dispose(); $script:PublishJob = $null; Set-PubUiBusyState -IsBusy $false }
+        finally {
+            if ($job.ContainsKey('StageRoot') -and -not [string]::IsNullOrWhiteSpace($job.StageRoot) -and (Test-Path -LiteralPath $job.StageRoot)) {
+                Remove-Item -LiteralPath $job.StageRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            $job.Instance.Dispose(); $script:PublishJob = $null; Set-PubUiBusyState -IsBusy $false
+        }
     }
 })
 
@@ -4339,17 +4980,41 @@ $btnPubPublish.Add_Click({
     if ([string]::IsNullOrWhiteSpace($txtPubAuthor.Text) -or [string]::IsNullOrWhiteSpace($txtPubDesc.Text) -or [string]::IsNullOrWhiteSpace($txtPubVersion.Text)) { [System.Windows.MessageBox]::Show($window, 'Version, Author, and Description are required fields.', 'Missing Metadata', 'OK', 'Warning') | Out-Null; return }
 
     Add-PubRecentPackage -Path $targetPath -Type $(if ($isScript) { 'Script' } else { 'Module' })
-    $pkgName = if ($isScript) { [System.IO.Path]::GetFileNameWithoutExtension($targetPath) } else { Split-Path $targetPath -Leaf }
+    $modTarget = if ($isScript) { $null } else { Resolve-PubModuleTarget -InputPath $targetPath -AllowPrompt:$false }
+    $pkgName   = if ($isScript) { [System.IO.Path]::GetFileNameWithoutExtension($targetPath) } else { $modTarget.ModuleName }
     $typeLabel = if ($isScript) { 'script' } else { 'module' }; $targetVer = $txtPubVersion.Text.Trim(); $targetAuth = $txtPubAuthor.Text.Trim()
     if ([System.Windows.MessageBox]::Show($window, "Publish $typeLabel '$pkgName' (v$targetVer) to '$repo'?", 'Confirm Publish', 'YesNo', 'Question') -ne 'Yes') { return }
 
     Set-PubUiBusyState -IsBusy $true -AllowCancel $true; $lblPubUploadState.Text = 'Status: Validating...'
+    $stageRoot = $null
     try {
         Enable-DotNetStrongCrypto | Out-Null
-        if ([bool]$chkPubAutoMeta.IsChecked) { if ($isScript) { Sync-PubScriptMetadata -FilePath $targetPath } else { Sync-PubModuleMetadata -FolderPath $targetPath } }
+        if ([bool]$chkPubAutoMeta.IsChecked) {
+            if ($isScript) { Sync-PubScriptMetadata -FilePath $targetPath }
+            else { $modTarget = Sync-PubModuleMetadata -FolderPath $targetPath }
+        }
         Write-PubLog "Validating $typeLabel '$pkgName' before upload..."
-        if ($isScript) { if (Get-Command Test-PSScriptFileInfo -ErrorAction SilentlyContinue) { Test-PSScriptFileInfo -Path $targetPath -ErrorAction Stop | Out-Null } else { Test-ScriptFileInfo -Path $targetPath -ErrorAction Stop | Out-Null } }
-        else { Test-ModuleManifest -Path (Join-Path $targetPath "$pkgName.psd1") -ErrorAction Stop | Out-Null }
+        $publishPath = $targetPath
+        if ($isScript) {
+            if (Get-Command Test-PSScriptFileInfo -ErrorAction SilentlyContinue) { Test-PSScriptFileInfo -Path $targetPath -ErrorAction Stop | Out-Null }
+            else { Test-ScriptFileInfo -Path $targetPath -ErrorAction Stop | Out-Null }
+        }
+        else {
+            Test-ModuleManifest -Path $modTarget.ManifestPath -ErrorAction Stop | Out-Null
+            $publishPath = $modTarget.ModuleFolder
+            if ((Split-Path $modTarget.ModuleFolder -Leaf) -ine $modTarget.ModuleName) {
+                $stageRoot   = Join-Path ([System.IO.Path]::GetTempPath()) ("PSGalStage_" + [Guid]::NewGuid().ToString('N'))
+                $stageModDir = Join-Path $stageRoot $modTarget.ModuleName
+                New-Item -ItemType Directory -Path $stageModDir -Force | Out-Null
+                Get-ChildItem -LiteralPath $modTarget.ModuleFolder -Force | Where-Object {
+                    $_.Name -notin @('.git', '.vs', '.vscode', 'node_modules')
+                } | ForEach-Object {
+                    Copy-Item -LiteralPath $_.FullName -Destination $stageModDir -Recurse -Force
+                }
+                $publishPath = $stageModDir
+                Write-PubLog "Staged module folder '$($modTarget.ModuleFolder)' as '$($modTarget.ModuleName)' for gallery upload." 'INFO'
+            }
+        }
 
         Write-PubLog "Starting background upload of $typeLabel '$pkgName' to $repo..."
         $psInst = [PowerShell]::Create()
@@ -4361,11 +5026,14 @@ $btnPubPublish.Add_Click({
             elseif ($IsScriptArg) { Write-Information 'Publishing script via PowerShellGet (Publish-Script)...' -InformationAction Continue; Publish-Script -Path $PathArg -NuGetApiKey $KeyArg -Repository $RepoArg -Force -Confirm:$false -ErrorAction Stop }
             else { Write-Information 'Publishing module via PowerShellGet (Publish-Module)...' -InformationAction Continue; Publish-Module -Path $PathArg -NuGetApiKey $KeyArg -Repository $RepoArg -Force -Confirm:$false -ErrorAction Stop }
         })
-        [void]$psInst.AddArgument($targetPath); [void]$psInst.AddArgument($apiKey); [void]$psInst.AddArgument($repo); [void]$psInst.AddArgument($isScript)
-        $script:PublishJob = @{ Instance = $psInst; AsyncResult = $psInst.BeginInvoke(); StartTime = Get-Date; PackageName = $pkgName; TypeLabel = $typeLabel; Repo = $repo; PublishedAuthor = $targetAuth; PublishedVersion = $targetVer; InfoIdx = 0; WarnIdx = 0; Cancelled = $false }
+        [void]$psInst.AddArgument($publishPath); [void]$psInst.AddArgument($apiKey); [void]$psInst.AddArgument($repo); [void]$psInst.AddArgument($isScript)
+        $script:PublishJob = @{ Instance = $psInst; AsyncResult = $psInst.BeginInvoke(); StartTime = Get-Date; PackageName = $pkgName; TypeLabel = $typeLabel; Repo = $repo; PublishedAuthor = $targetAuth; PublishedVersion = $targetVer; InfoIdx = 0; WarnIdx = 0; Cancelled = $false; StageRoot = $stageRoot }
         $pubUploadTimer.Start()
     }
-    catch { $lblPubUploadState.Text = 'Status: Failed'; Write-PubLog "Publish FAILED: $($_.Exception.Message)" 'ERROR'; [System.Windows.MessageBox]::Show($window, "Failed to publish ${typeLabel}:`n$($_.Exception.Message)", 'Publish Error', 'OK', 'Error') | Out-Null; Set-PubUiBusyState -IsBusy $false }
+    catch {
+        if ($stageRoot -and (Test-Path -LiteralPath $stageRoot)) { Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue }
+        $lblPubUploadState.Text = 'Status: Failed'; Write-PubLog "Publish FAILED: $($_.Exception.Message)" 'ERROR'; [System.Windows.MessageBox]::Show($window, "Failed to publish ${typeLabel}:`n$($_.Exception.Message)", 'Publish Error', 'OK', 'Error') | Out-Null; Set-PubUiBusyState -IsBusy $false
+    }
 })
 
 # Settings Events
@@ -4400,6 +5068,7 @@ $window.Add_Closed({
     Save-PubStateToConfig
     $pubUploadTimer.Stop()
     if ($script:PublishJob) { try { $script:PublishJob.Instance.Dispose() } catch { } }
+    try { [PSGalSuite.NativeMethods]::RestoreHiddenConsoleWindow() } catch { }
 })
 
 # ==============================================================================
@@ -4422,7 +5091,12 @@ Enable-DotNetStrongCrypto | Out-Null
 
 $window.Add_SourceInitialized({
     Apply-Theme
-    try { [PSGalSuite.NativeMethods]::HideConsoleWindow() } catch { }
+    if ($script:ShowConsole) {
+        try { [void][PSGalSuite.NativeMethods]::ShowConsoleWindow() } catch { }
+    }
+    else {
+        try { [PSGalSuite.NativeMethods]::HideConsoleWindow() } catch { }
+    }
     $wa = [System.Windows.SystemParameters]::WorkArea
     $maxW = [Math]::Max(720, $wa.Width - 20); $maxH = [Math]::Max(520, $wa.Height - 20)
     $window.MinWidth  = [Math]::Min($window.MinWidth, $maxW); $window.MinHeight = [Math]::Min($window.MinHeight, $maxH)
@@ -4448,5 +5122,8 @@ $window.Add_ContentRendered({
 catch {
     $errDetails = "PSGallery Manager failed to start:`n`n$($_.Exception.Message)`n`nLocation: $($_.InvocationInfo.PositionMessage)"
     [System.Windows.MessageBox]::Show($errDetails, 'PSGallery Manager Startup Error', 'OK', 'Error') | Out-Null
+}
+finally {
+    try { [PSGalSuite.NativeMethods]::RestoreHiddenConsoleWindow() } catch { }
 }
 

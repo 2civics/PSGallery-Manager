@@ -77,6 +77,37 @@ Download the latest Windows installer (`*-Setup-*.exe`) from the **[Latest Relea
 - **Native `.exe` launcher:** Installs a standard Windows executable with Start Menu (and optional Desktop) shortcuts—no manual script execution required.
 - **Automatic PowerShell 7.x setup:** Requires **PowerShell 7.x**. If it isn't installed on your PC, the installer will prompt to download and install it for you automatically (via `winget` or the official PowerShell GitHub release).
 - **Open-source transparency:** The installer also places the original `.ps1` source script (along with `LICENSE` and `README.md`) inside the installation directory (`%LOCALAPPDATA%\Programs\<AppName>`), so you can inspect, audit, or run the script directly anytime.
+---
+
+## Command-Line Switches
+
+`PSGallery Manager` supports the following command-line switches whether you run it directly as a `.ps1` script or as a compiled `.exe` (`ps2exe` / `PwshHost-Studio`):
+
+| Switch | Aliases | Alternative Prefix | Description |
+| :--- | :--- | :--- | :--- |
+| `-ShowConsole` | `-Console`, `-ShowTerminal`, `-VisibleConsole` | `/ShowConsole`, `/Console`, etc. | Keeps the terminal window open (`.ps1` / console EXE) or opens a new console window (GUI `.exe`), mirrors live status and publisher logs to the console, and preserves console visibility across UAC/STA relaunches. |
+| `-NoElevate` | *(none)* | `/NoElevate` | Prevents the app from prompting for Administrator (UAC) elevation on startup, even if **Auto-elevate** is enabled in settings. |
+
+> **PowerShell Note:** When running from the current directory in PowerShell, always prefix with `.\` (e.g., `.\PSGallery-Manager.exe` or `.\PSGallery-Manager.ps1`) so PowerShell runs the local file instead of searching `$env:PATH`.
+
+### Examples
+
+#### Running the Compiled `.exe`
+```powershell
+# Launch normally (auto-elevates if enabled in Settings)
+.\PSGallery-Manager.exe
+
+# Open with a visible console window for live logs and diagnostics
+.\PSGallery-Manager.exe -ShowConsole
+
+# Launch in Standard User mode without triggering a UAC prompt
+.\PSGallery-Manager.exe -NoElevate
+
+# Combine switches (visible console + skip UAC prompt)
+.\PSGallery-Manager.exe -ShowConsole -NoElevate
+
+# Using an alias or slash syntax (also works from Command Prompt / Win+R)
+PSGallery-Manager.exe /Console /NoElevate
 
 ---
 
@@ -96,6 +127,19 @@ Download the latest Windows installer (`*-Setup-*.exe`) from the **[Latest Relea
 ---
 
 ## Release History
+
+## What's New in v3.1.1
+
+### New Features
+- **Visible Terminal Mode (`-ShowConsole`):** Added a `-ShowConsole` command-line switch (also accepts `-Console`, `-ShowTerminal`, or `-VisibleConsole`) that keeps or opens a terminal window so you can see live status updates and publisher logs. Works when running as a `.ps1` script or as a compiled `.exe` (`ps2exe` and `PwshHost-Studio`), even after UAC elevation.
+- **Open Project Sites Directly:** Selecting a script or module in **Discover Gallery** now displays a clickable **Project Site** link and a **Project Site** button so you can jump straight to the author's homepage or repository in your browser.
+- **Shortcut Prompt After Installing Scripts:** When you click **Install to PC** on a script, you'll now be asked if you'd also like to create a Desktop shortcut. Choose **Yes** to install the script and immediately open the **Desktop Shortcut Creator** already pre-filled with the installed script's path, or **No** to just install the script.
+
+### Improvements & Bug Fixes
+- **Windows Terminal & Multi-Tab Preservation:** Fixed an issue where launching from Windows Terminal (especially elevated or with `-NoElevate`) hid the entire `WindowsTerminal.exe` window—including all open tabs—and never restored it on exit. Shared/host terminals (Windows Terminal, VS Code, ConEmu) are no longer hidden, and standalone classic `conhost.exe` windows are automatically restored when the GUI closes.
+- **Clean Right-Click `.ps1` Launch:** Right-clicking `PSGallery-Manager.ps1` → **Run with PowerShell** (or launching non-interactively via `-Command` / `-File`) now detaches into a hidden background host so the temporary Explorer-opened terminal tab closes automatically while still keeping interactive terminal sessions untouched (unless `-ShowConsole` is used).
+- **Alphabetized Category Dropdown:** Categories in **Discover Gallery** are now sorted alphabetically for faster browsing (with **All Categories** pinned at the top).
+- **Flexible Module Publishing (Nested Folders):** Fixed a bug in **Publish to Gallery** where modules couldn't be loaded if the `.psd1` manifest lived inside nested subfolders or if the folder name didn't match the `.psd1` filename. The publisher now searches subfolders for module manifests, lets you pick one if multiple are found, and automatically prepares the module structure when publishing.
 
 ## What's New in v3.0.2
 

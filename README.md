@@ -11,7 +11,7 @@ A standalone Windows desktop GUI for browsing, installing, updating, translating
 View the official package listing on **[PowerShell Gallery](https://www.powershellgallery.com/packages/PSGallery-Manager)**.
 
 ---
-<img width="1306" height="853" alt="Screenshot 2026-12-21 203810" src="https://github.com/user-attachments/assets/56ae88eb-5b50-4ac0-a4d7-09c9d9406e36" />
+<img width="1306" height="853" alt="Screenshot 2026-12-22 060544" src="https://github.com/user-attachments/assets/c72686c2-0ccc-42b2-a930-14ca5c6cdfa1" />
 
 ## Key Features
 
@@ -131,6 +131,13 @@ PSGallery-Manager.exe /Console /NoElevate
 ---
 
 ## Release History
+
+## What's New in v3.1.2
+
+### Fixed
+- **Translate Rate-Limit & Bot-Check Errors:** Consolidated package descriptions and release notes into ~1,500-character chunks instead of sending one request per line, drastically reducing HTTP requests and keeping URLs safely under length limits.
+- **Browser Headers & Request Pacing:** Added standard browser headers (`User-Agent`, `Accept-Language`, `Referer`) and a short randomized delay between multi-chunk translation requests.
+- **Cleaner Error Handling:** Detected HTTP `403`/`429` responses and HTML `"unusual traffic"` / CAPTCHA pages, stripping HTML tags and truncating long error text so users see a clear message instead of garbled markup.
 
 ## What's New in v3.1.1
 

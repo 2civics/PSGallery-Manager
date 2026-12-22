@@ -1,6 +1,6 @@
 ﻿<#PSScriptInfo
 
-.VERSION 3.1.1
+.VERSION 3.1.2
 
 .GUID 8f4e2b91-6c3a-4d7e-9b12-5a8f0c3d7e91
 
@@ -17,6 +17,11 @@
 .PROJECTURI https://github.com/2civics/PSGallery-Manager
 
 .RELEASENOTES
+
+What's New in v3.1.2:
+- Fixed Translate function triggering Google rate-limit/bot-check errors by consolidating text into ~1,500-character chunks instead of sending one request per line (also keeps URLs under length limits).
+- Added standard browser headers (User-Agent, Accept-Language, Referer) and randomized delays between multi-chunk translation requests.
+- Improved translation error handling to detect HTTP 403/429 and HTML CAPTCHA/bot-check pages, stripping HTML and truncating overly long responses for clean error dialogs.
 What's New in v3.1.1:
 - Added -ShowConsole CLI switch (aliases: -Console, -ShowTerminal, -VisibleConsole) to keep or open a visible terminal window with live status and log output across .ps1, ps2exe, and PwshHost-Studio builds (including elevated relaunches).
 - Fixed Windows Terminal (and all open tabs) disappearing when launching elevated or with -NoElevate; host terminals (Windows Terminal, VS Code, ConEmu) are no longer hidden, and standalone classic consoles are restored automatically on exit.
@@ -94,7 +99,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$script:AppVersion = '3.1.1'
+$script:AppVersion = '3.1.2'
 
 $script:CmdLineArgs = @()
 try { $script:CmdLineArgs = @([Environment]::GetCommandLineArgs()) } catch { $script:CmdLineArgs = @() }
@@ -3976,41 +3981,99 @@ function Invoke-TranslatePackageDetails {
     $work = {
         param($descText, $notesText, $targetLang)
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
         function ConvertTo-TranslatedBlock {
             param([string]$InputText, [string]$Lang)
             if ([string]::IsNullOrWhiteSpace($InputText)) { return '' }
-            $outLines = New-Object System.Collections.Generic.List[string]
+
+            # Consolidate lines into larger chunks (~1500 chars) to cut request count drastically
+            # while staying safely under URL length limits after URI encoding.
+            $chunks = New-Object System.Collections.Generic.List[string]
+            $currentChunk = New-Object System.Text.StringBuilder
+
             foreach ($line in ($InputText -split "`r?`n")) {
-                if ([string]::IsNullOrWhiteSpace($line)) { $outLines.Add(''); continue }
-                $chunks = New-Object System.Collections.Generic.List[string]; $remaining = $line
-                while ($remaining.Length -gt 1200) {
-                    $splitAt = $remaining.LastIndexOf(' ', 1200); if ($splitAt -lt 200) { $splitAt = 1200 }
-                    $chunks.Add($remaining.Substring(0, $splitAt)); $remaining = $remaining.Substring($splitAt).TrimStart()
+                if (($currentChunk.Length -gt 0) -and (($currentChunk.Length + $line.Length + 2) -gt 1500)) {
+                    $chunks.Add($currentChunk.ToString().TrimEnd("`r", "`n"))
+                    [void]$currentChunk.Clear()
                 }
-                if ($remaining.Length -gt 0) { $chunks.Add($remaining) }
-                $lb = New-Object System.Text.StringBuilder
-                foreach ($chunk in $chunks) {
-                    $uri  = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$Lang&dt=t&q=$([uri]::EscapeDataString($chunk))"
-                    $resp = Invoke-RestMethod -Uri $uri -Method Get -TimeoutSec 15 -ErrorAction Stop
-                    if ($null -ne $resp -and $resp.Count -gt 0 -and $null -ne $resp[0]) {
-                        foreach ($seg in $resp[0]) { if ($null -ne $seg -and $seg.Count -gt 0 -and $null -ne $seg[0]) { [void]$lb.Append([string]$seg[0]) } }
+                if ($line.Length -gt 1500) {
+                    $remaining = $line
+                    while ($remaining.Length -gt 1500) {
+                        $splitAt = $remaining.LastIndexOf(' ', 1500)
+                        if ($splitAt -lt 200) { $splitAt = 1500 }
+                        $chunks.Add($remaining.Substring(0, $splitAt))
+                        $remaining = $remaining.Substring($splitAt).TrimStart()
+                    }
+                    if ($remaining.Length -gt 0) {
+                        [void]$currentChunk.AppendLine($remaining)
                     }
                 }
-                $outLines.Add($lb.ToString())
+                else {
+                    [void]$currentChunk.AppendLine($line)
+                }
             }
-            return ($outLines -join "`r`n")
+            if ($currentChunk.Length -gt 0) {
+                $chunks.Add($currentChunk.ToString().TrimEnd("`r", "`n"))
+            }
+
+            $headers = @{
+                'User-Agent'      = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+                'Accept'          = '*/*'
+                'Accept-Language' = 'en-US,en;q=0.9'
+                'Referer'         = 'https://translate.google.com/'
+            }
+
+            $outParts = New-Object System.Collections.Generic.List[string]
+            for ($i = 0; $i -lt $chunks.Count; $i++) {
+                $chunk = $chunks[$i]
+                if ([string]::IsNullOrWhiteSpace($chunk)) {
+                    $outParts.Add('')
+                    continue
+                }
+                $uri = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$Lang&dt=t&q=$([uri]::EscapeDataString($chunk))"
+                try {
+                    $resp = Invoke-RestMethod -Uri $uri -Method Get -Headers $headers -TimeoutSec 15 -ErrorAction Stop
+                    if ($resp -is [string] -and $resp -match '(?i)<html|<!DOCTYPE|unusual traffic|sorry/index') {
+                        throw 'Google Translate blocked the request (bot/CAPTCHA check). Please wait a while and try again.'
+                    }
+                    $lb = New-Object System.Text.StringBuilder
+                    if ($null -ne $resp -and $resp.Count -gt 0 -and $null -ne $resp[0]) {
+                        foreach ($seg in $resp[0]) {
+                            if ($null -ne $seg -and $seg.Count -gt 0 -and $null -ne $seg[0]) {
+                                [void]$lb.Append([string]$seg[0])
+                            }
+                        }
+                    }
+                    $outParts.Add($lb.ToString())
+                    if ($i -lt ($chunks.Count - 1)) {
+                        Start-Sleep -Milliseconds (Get-Random -Minimum 350 -Maximum 750)
+                    }
+                }
+                catch {
+                    $errText = $_.Exception.Message
+                    if ($errText -match '(?i)429|Too Many Requests|403|Forbidden|unusual traffic|CAPTCHA|bot') {
+                        throw 'Google Translate rate limit or bot check triggered. Wait a few minutes and try again.'
+                    }
+                    throw "Translation request failed: $errText"
+                }
+            }
+            return ($outParts -join "`r`n")
         }
+
         return [PSCustomObject]@{
             Description  = (ConvertTo-TranslatedBlock -InputText $descText  -Lang $targetLang)
             ReleaseNotes = (ConvertTo-TranslatedBlock -InputText $notesText -Lang $targetLang)
         }
     }
+
     Invoke-AsyncTask -Work $work -ArgumentList @($pkg.Description, $pkg.ReleaseNotes, $langCode) -State @{ Pkg = $pkg; CacheKey = $cacheKey; LangLabel = $langLabel } -OnComplete {
         param($res, $err, $st)
         $btnTranslate.IsEnabled = ($null -ne $script:CurrentDetailsPkg)
         if ($err -or $null -eq $res) {
-            Set-Status -Message "Translation failed: $err" -Level 'Error'
-            [System.Windows.MessageBox]::Show($window, "Could not translate package details:`n$err", 'Translation Error', 'OK', 'Warning') | Out-Null
+            $cleanedErr = if ($err) { ($err -replace '<[^>]+>', ' ').Trim() } else { 'Unknown translation error.' }
+            if ($cleanedErr.Length -gt 350) { $cleanedErr = $cleanedErr.Substring(0, 350) + '...' }
+            Set-Status -Message "Translation failed: $cleanedErr" -Level 'Error'
+            [System.Windows.MessageBox]::Show($window, "Could not translate package details:`n`n$cleanedErr", 'Translation Error', 'OK', 'Warning') | Out-Null
             return
         }
         $translated = $res | Select-Object -First 1

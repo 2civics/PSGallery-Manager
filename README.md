@@ -108,7 +108,7 @@ Download the latest Windows installer (`*-Setup-*.exe`) from the **[Latest Relea
 
 # Using an alias or slash syntax (also works from Command Prompt / Win+R)
 PSGallery-Manager.exe /Console /NoElevate
-
+```
 ---
 
 ## Tips & Keyboard / Mouse Shortcuts

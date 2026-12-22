@@ -96,16 +96,20 @@ Download the latest Windows installer (`*-Setup-*.exe`) from the **[Latest Relea
 ```powershell
 # Launch normally (auto-elevates if enabled in Settings)
 .\PSGallery-Manager.exe
-
+```
+```powershell
 # Open with a visible console window for live logs and diagnostics
 .\PSGallery-Manager.exe -ShowConsole
-
+```
+```powershell
 # Launch in Standard User mode without triggering a UAC prompt
 .\PSGallery-Manager.exe -NoElevate
-
+```
+```powershell
 # Combine switches (visible console + skip UAC prompt)
 .\PSGallery-Manager.exe -ShowConsole -NoElevate
-
+```
+```powershell
 # Using an alias or slash syntax (also works from Command Prompt / Win+R)
 PSGallery-Manager.exe /Console /NoElevate
 ```

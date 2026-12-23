@@ -11,7 +11,7 @@ A standalone Windows desktop GUI for browsing, installing, updating, translating
 View the official package listing on **[PowerShell Gallery](https://www.powershellgallery.com/packages/PSGallery-Manager)**.
 
 ---
-<img width="1306" height="853" alt="Screenshot 2026-12-22 060544" src="https://github.com/user-attachments/assets/c72686c2-0ccc-42b2-a930-14ca5c6cdfa1" />
+<img width="1306" height="853" alt="Screenshot 2026-12-23 044216" src="https://github.com/user-attachments/assets/efcfc6f1-53b2-4359-9261-dc5a59186e5a" />
 
 ## Key Features
 
@@ -131,6 +131,11 @@ PSGallery-Manager.exe /Console /NoElevate
 ---
 
 ## Release History
+
+### What's New in v3.1.3
+
+- **Code signing:** Now signed with Microsoft Azure Artifact Signing (Authenticode).
+- **No functional changes:** Same code and behavior as the previous version—this patch bump is strictly to ship the signed release.
 
 ## What's New in v3.1.2
 
